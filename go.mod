@@ -3,7 +3,7 @@ module github.com/sultanhaseeb/OpsLocker
 go 1.26.0
 
 require (
-	github.com/ebitengine/purego v0.11.1
+	github.com/ebitengine/purego v0.11.3
 	github.com/wailsapp/wails/v3 v3.1.0
 	golang.org/x/crypto v0.62.0
 )
