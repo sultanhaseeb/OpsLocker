@@ -126,7 +126,7 @@ export function App() {
   if (!state) return null;
   return (
     <>
-      {!unlocked && <LockScreen state={state} onOpen={refresh} onRefresh={refresh} />}
+      {!unlocked && <LockScreen state={state} onOpen={refresh} onRefresh={refresh} onNote={(t) => say(t, { bad: true })} />}
       {/* Terminals stay alive behind the lock screen, but hidden and out of reach. */}
       <div className={unlocked ? "flex h-full" : "hidden"} inert={!unlocked}>
         <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-side">

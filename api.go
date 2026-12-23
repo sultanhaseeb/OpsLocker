@@ -17,6 +17,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/sultanhaseeb/OpsLocker/internal/sshx"
+	"github.com/sultanhaseeb/OpsLocker/internal/touchid"
 	"github.com/sultanhaseeb/OpsLocker/internal/vault"
 )
 
@@ -24,6 +25,7 @@ import (
 // page, so each one checks its input and the lock itself.
 type API struct {
 	vault *vault.Vault
+	touch touchid.Helper
 	ssh   *sshx.Manager
 	app   *application.App
 
@@ -37,7 +39,7 @@ type API struct {
 type pickedKey struct{ data []byte }
 
 func NewAPI(dir string) *API {
-	return &API{vault: vault.New(dir), ssh: sshx.NewManager(), picked: map[string]pickedKey{}}
+	return &API{vault: vault.New(dir), touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{}}
 }
 
 func (a *API) start(app *application.App) {
@@ -120,7 +122,54 @@ func (a *API) Touch() {
 }
 
 func (a *API) ChangePassword(current, next string) error {
-	return a.vault.ChangePassword(current, next)
+	quick := a.vault.QuickEnabled()
+	if err := a.vault.ChangePassword(current, next); err != nil {
+		return err
+	}
+	if quick {
+		// If this fails, Touch ID is off and the new password still works.
+		_ = a.vault.RenewQuick(a.touch)
+	}
+	return nil
+}
+
+// TouchID says whether this computer can use a fingerprint, and whether the user
+// turned that on.
+type TouchID struct {
+	Available bool `json:"available"`
+	Enabled   bool `json:"enabled"`
+}
+
+func (a *API) TouchID() TouchID { return TouchID{a.touch.Available(), a.vault.QuickEnabled()} }
+
+// UnlockTouchID returns false when the user cancels.
+func (a *API) UnlockTouchID() (bool, error) {
+	err := a.vault.UnlockQuick(a.touch)
+	if errors.Is(err, touchid.ErrCancelled) {
+		return false, nil
+	}
+	if errors.Is(err, vault.ErrQuickStale) {
+		_ = a.vault.DisableQuick() // so that the window offers to set it up again
+	}
+	a.Touch()
+	return err == nil, err
+}
+
+// SetTouchID turns fingerprint unlock on or off. Turning it on asks for a
+// fingerprint, and returns false when the user cancels.
+func (a *API) SetTouchID(on bool) (bool, error) {
+	if !a.vault.Unlocked() {
+		return false, vault.ErrLocked
+	}
+	if !on {
+		return true, a.vault.DisableQuick()
+	}
+	err := a.vault.EnableQuick(a.touch)
+	if errors.Is(err, touchid.ErrCancelled) {
+		return false, nil
+	}
+	a.Touch()
+	return err == nil, err
 }
 
 func (a *API) SetPrefs(p vault.Prefs) error { return a.vault.SetPrefs(p) }

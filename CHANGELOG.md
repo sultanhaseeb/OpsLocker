@@ -10,6 +10,7 @@ The first release.
 - SSH terminals inside the app, with one click
 - A check of each server's identity, with a warning when it changes
 - Projects, and labels for dev, staging and prod
+- Unlock with Touch ID on a Mac
 - Auto-lock, clipboard clearing and encrypted backups
 - Light and dark appearance
 - Builds for macOS, Windows and Linux

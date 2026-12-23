@@ -5,6 +5,8 @@ export type Env = "" | "dev" | "staging" | "prod";
 
 export interface Prefs { autoLockMinutes: number; clipboardSeconds: number }
 
+export interface TouchID { available: boolean; enabled: boolean }
+
 export interface AppState {
   exists: boolean;
   unlocked: boolean;
@@ -79,6 +81,9 @@ export const api = {
   state: () => call<AppState>("State"),
   create: (password: string) => call<void>("Create", password),
   unlock: (password: string) => call<void>("Unlock", password),
+  touchID: () => call<TouchID>("TouchID"),
+  unlockTouchID: () => call<boolean>("UnlockTouchID"),
+  setTouchID: (on: boolean) => call<boolean>("SetTouchID", on),
   lock: () => call<void>("Lock"),
   touch: () => call<void>("Touch"),
   list: () => call<Item[]>("List"),

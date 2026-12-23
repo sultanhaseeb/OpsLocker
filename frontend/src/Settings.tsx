@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { api, message, type AppState, type Prefs } from "./api";
+import { useEffect, useState, type FormEvent } from "react";
+import { api, message, type AppState, type Prefs, type TouchID } from "./api";
 import { Choice, Dialog, Field, Footer, Problem } from "./ui";
 import { getTheme, setTheme, type Theme } from "./theme";
 
@@ -11,6 +11,9 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const [touch, setTouch] = useState<TouchID | null>(null);
+  const checkTouch = () => api.touchID().then(setTouch, () => {});
+  useEffect(() => void checkTouch(), []);
 
   async function attempt(fn: () => Promise<void>) {
     setProblem("");
@@ -25,7 +28,10 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
       await api.changePassword(current, next);
       setChanging(false);
       setCurrent(""); setNext(""); setRepeat("");
-      say("Master password changed. Older backups still open with the old one.");
+      const now = await api.touchID();
+      const off = touch?.enabled && !now.enabled;
+      setTouch(now);
+      say(`Master password changed. Older backups still open with the old one.${off ? " Touch ID is off; turn it on again in Settings." : ""}`);
     });
   };
 
@@ -44,6 +50,20 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
             </select>
           </Field>
         </div>
+        {touch && (touch.available || touch.enabled) && (
+          <div>
+            <span className="mb-[6px] block font-medium">Touch ID</span>
+            <p className="mb-2 text-soft">
+              {touch.enabled
+                ? "Your fingerprint unlocks the vault on this Mac. You still need the master password for backups, and after you add or remove a fingerprint."
+                : "Unlock the vault on this Mac with your fingerprint. Your master password is not stored."}
+            </p>
+            <button className="btn" disabled={busy || (!touch.enabled && !touch.available)}
+              onClick={() => attempt(async () => { await api.setTouchID(!touch.enabled); await checkTouch(); })}>
+              {touch.enabled ? "Turn off Touch ID" : "Turn on Touch ID"}
+            </button>
+          </div>
+        )}
         <div>
           <span className="mb-[6px] block font-medium">Appearance</span>
           <Choice label="Appearance" value={theme} onChange={(t) => { choose(t); setTheme(t); }}

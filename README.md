@@ -66,6 +66,10 @@ make mac    # or: make linux, make windows
   including names and addresses.
 - Passwords and private keys are encrypted a second time inside the vault, and
   opened only when you use them.
+- On a Mac, you can unlock with Touch ID. The Secure Enclave chip holds a key that
+  works only after a fingerprint match, and that key unwraps the vault. The master
+  password is not stored. If a fingerprint is added or removed, you need the
+  password again.
 - Saved private keys are never written to disk as plain text. SSH runs inside
   the app.
 - The vault locks when you are idle, when the screen locks and when the laptop
@@ -100,6 +104,7 @@ This code has not had an independent security review. To report a problem, see
 | --- | --- |
 | `internal/vault` | Encryption and the vault file |
 | `internal/sshx` | SSH connections and terminals |
+| `internal/touchid` | Fingerprint unlock on a Mac |
 | `api.go` | Everything the window can ask for |
 | `frontend/src` | The interface (React and TypeScript) |
 

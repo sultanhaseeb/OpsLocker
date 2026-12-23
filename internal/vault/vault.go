@@ -170,16 +170,23 @@ func openFile(f *file, password string) (dataKey []byte, b *body, err error) {
 	if err != nil {
 		return nil, nil, ErrWrongPassword
 	}
-	plain, err := f.Body.open(dataKey, bodyAAD(f.KDF))
+	b, err = openBody(f, dataKey)
 	if err != nil {
 		wipe(dataKey)
-		return nil, nil, ErrWrongPassword
+		return nil, nil, err
+	}
+	return dataKey, b, nil
+}
+
+func openBody(f *file, dataKey []byte) (*body, error) {
+	plain, err := f.Body.open(dataKey, bodyAAD(f.KDF))
+	if err != nil {
+		return nil, ErrWrongPassword
 	}
 	defer wipe(plain)
-	b = &body{}
+	b := &body{}
 	if err := json.Unmarshal(plain, b); err != nil {
-		wipe(dataKey)
-		return nil, nil, fmt.Errorf("could not read the vault: %w", err)
+		return nil, fmt.Errorf("could not read the vault: %w", err)
 	}
 	if b.Hosts == nil {
 		b.Hosts = map[string]HostKey{}
@@ -187,17 +194,21 @@ func openFile(f *file, password string) (dataKey []byte, b *body, err error) {
 	if b.Prefs.check() != nil {
 		b.Prefs = DefaultPrefs
 	}
-	return dataKey, b, nil
+	return b, nil
+}
+
+func (v *Vault) read() (*file, error) {
+	raw, err := os.ReadFile(v.Path())
+	if err != nil {
+		return nil, fmt.Errorf("could not open the vault file: %w", err)
+	}
+	return parseFile(raw)
 }
 
 func (v *Vault) Unlock(password string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	raw, err := os.ReadFile(v.Path())
-	if err != nil {
-		return fmt.Errorf("could not open the vault file: %w", err)
-	}
-	f, err := parseFile(raw)
+	f, err := v.read()
 	if err != nil {
 		return err
 	}
@@ -205,6 +216,10 @@ func (v *Vault) Unlock(password string) error {
 	if err != nil {
 		return err
 	}
+	return v.unlockWith(f, dk, b)
+}
+
+func (v *Vault) unlockWith(f *file, dk []byte, b *body) error {
 	sk, err := secretKey(dk)
 	if err != nil {
 		return err
@@ -563,6 +578,10 @@ func (v *Vault) Restore(src string) error {
 		if err := writeAtomic(filepath.Join(v.dir, name), cur); err != nil {
 			return err
 		}
+	}
+	// Quick unlock belongs to the vault that was replaced.
+	if err := v.DisableQuick(); err != nil {
+		return err
 	}
 	return writeAtomic(v.Path(), raw)
 }
