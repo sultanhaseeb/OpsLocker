@@ -6,7 +6,7 @@
 Keep your servers, SSH keys and logins in one encrypted file on your laptop, and
 connect with one click. There is no account, no server and no cloud.
 
-![The OpsLocker window with servers and logins grouped by project](docs/screenshot.png)
+![The OpsLocker window with servers and logins grouped by project, and tags to filter them](docs/screenshot.png)
 
 - **Servers:** save the address, username, PEM key or password. Click
   Connect to open an SSH terminal inside the app.
