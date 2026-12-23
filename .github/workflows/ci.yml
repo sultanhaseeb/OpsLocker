@@ -40,6 +40,7 @@ jobs:
           - { name: macOS, os: macos-26-intel, script: package-mac.sh }
           - { name: Windows, os: ubuntu-24.04, script: package-windows.sh }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # a stuck machine would otherwise hold it for 6 hours
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
