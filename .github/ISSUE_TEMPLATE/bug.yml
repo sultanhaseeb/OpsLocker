@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste passwords, private keys, your vault file or real server addresses.
+        For a security problem, use [a private report](https://github.com/sultanhaseeb/OpsLocker/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Say what you did, what you expected and what you saw.
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: OpsLocker version
+      description: Shown at the bottom of Settings.
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [macOS, Windows, Linux]
+    validations: { required: true }
+  - type: input
+    id: system-version
+    attributes:
+      label: System version
+      placeholder: macOS 15.5 on Apple silicon

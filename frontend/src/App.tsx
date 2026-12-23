@@ -1,0 +1,254 @@
+import { Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, envs, message, type AppState, type ConnectResult, type Env, type Item, type Kind } from "./api";
+import { HostQuestion } from "./HostQuestion";
+import { ItemForm } from "./ItemForm";
+import { ItemRow } from "./ItemRow";
+import { LockScreen } from "./LockScreen";
+import { addSession, pump, removeSession, useSessions } from "./sessions";
+import { Settings } from "./Settings";
+import { TerminalView } from "./TerminalView";
+import { Choice, Logo } from "./ui";
+
+const EVERYTHING = "\0all"; // not a name that a project can have
+const order: Record<string, number> = { prod: 0, staging: 1, dev: 2, "": 3 };
+
+export function App() {
+  const [state, setState] = useState<AppState | null>(null);
+  const [items, setItems] = useState<Item[]>([]);
+  const [project, setProject] = useState(EVERYTHING);
+  const [kind, setKind] = useState<Kind | "any">("any");
+  const [env, setEnv] = useState<Env | "any">("any");
+  const [query, setQuery] = useState("");
+  const [view, setView] = useState(""); // a session's ID, or empty for the list
+  const [form, setForm] = useState<{ item: Item | null } | null>(null);
+  const [settings, setSettings] = useState(false);
+  const [question, setQuestion] = useState<{ item: Item; q: ConnectResult } | null>(null);
+  const [connecting, setConnecting] = useState<string[]>([]);
+  const [note, setNote] = useState<{ text: string; bad?: boolean; stay?: boolean } | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const sessions = useSessions();
+
+  const refresh = useCallback(async () => {
+    const s = await api.state();
+    setItems(s.unlocked ? await api.list() : []);
+    setState(s);
+  }, []);
+
+  const say = useCallback((text: string, more?: { bad?: boolean; stay?: boolean }) => setNote({ text, ...more }), []);
+  const attempt = useCallback(async (fn: () => Promise<void>) => {
+    try { await fn(); } catch (e) { say(message(e), { bad: true }); }
+  }, [say]);
+
+  useEffect(() => {
+    void refresh();
+    void pump();
+    const off = api.onLocked(() => {
+      // Leave nothing from the vault on the page.
+      setItems([]); setForm(null); setSettings(false); setQuestion(null); setNote(null); setQuery("");
+      void refresh();
+    });
+    let last = 0;
+    const active = () => {
+      if (Date.now() - last < 10_000) return;
+      last = Date.now();
+      void api.touch().catch(() => {});
+    };
+    const kinds = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
+    kinds.forEach((k) => addEventListener(k, active, { passive: true, capture: true }));
+    return () => { off(); kinds.forEach((k) => removeEventListener(k, active, { capture: true })); };
+  }, [refresh]);
+
+  const unlocked = !!state?.unlocked;
+  const mac = state?.platform === "darwin";
+
+  useEffect(() => {
+    if (!note || note.stay) return;
+    const t = setTimeout(() => setNote(null), note.bad ? 9000 : 5000);
+    return () => clearTimeout(t);
+  }, [note]);
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const mod = mac ? e.metaKey : e.ctrlKey && (e.shiftKey || !view); // Ctrl+K belongs to an open terminal
+      if (!unlocked || !mod || document.querySelector("dialog[open]")) return;
+      if (e.key.toLowerCase() === "k") { e.preventDefault(); setView(""); setTimeout(() => search.current?.select()); }
+      if (e.key.toLowerCase() === "l") { e.preventDefault(); void api.lock(); }
+    };
+    addEventListener("keydown", key, true);
+    return () => removeEventListener("keydown", key, true);
+  }, [mac, unlocked, view]);
+
+  const projects = useMemo(() => [...new Set(items.map((i) => i.project))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b))), [items]);
+  const chosen = project !== EVERYTHING && !projects.includes(project) ? EVERYTHING : project;
+  const found = useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return items
+      .filter((i) => (chosen === EVERYTHING || i.project === chosen) && (kind === "any" || i.kind === kind) && (env === "any" || i.env === env))
+      .filter((i) => {
+        const text = `${i.name} ${i.project} ${i.env} ${i.host} ${i.url} ${i.username}`.toLowerCase();
+        return words.every((w) => text.includes(w));
+      })
+      .sort((a, b) => projects.indexOf(a.project) - projects.indexOf(b.project) || order[a.env] - order[b.env] || a.name.localeCompare(b.name));
+  }, [items, chosen, kind, env, query, projects]);
+  const groups = projects.map((p) => ({ name: p, items: found.filter((i) => i.project === p) })).filter((g) => g.items.length);
+
+  async function connect(item: Item, accept = "") {
+    setQuestion(null);
+    setConnecting((c) => [...c, item.id]);
+    try {
+      const r = await api.connect(item.id, accept, 110, 32);
+      if (r.question) return setQuestion({ item, q: r });
+      addSession(r.session, item);
+      setView(r.session);
+    } catch (e) {
+      say(message(e), { bad: true });
+    } finally {
+      setConnecting((c) => c.filter((x) => x !== item.id));
+    }
+  }
+
+  const live = (item: Item) => sessions.find((s) => s.item.id === item.id && !s.ended);
+  const go = (item: Item) => {
+    if (item.kind === "login") return attempt(() => api.openURL(item.id));
+    const s = live(item);
+    return s ? setView(s.id) : connect(item);
+  };
+  const copy = (item: Item) => attempt(async () => {
+    await api.copyPassword(item.id);
+    say(`Password copied. The clipboard clears in ${state!.prefs.clipboardSeconds} seconds.`);
+  });
+  const close = (id: string) => { removeSession(id); if (view === id) setView(""); };
+  const pick = (p: string, k: Kind | "any") => { setProject(p); setKind(k); setView(""); };
+  const nav = (on: boolean) => `flex w-full items-center gap-2 rounded-[6px] px-[10px] py-2 text-left focus-visible:-outline-offset-2 ${on ? "bg-chosen font-medium" : "hover:bg-chosen/60"}`;
+  const all = !view && chosen === EVERYTHING;
+
+  if (!state) return null;
+  return (
+    <>
+      {!unlocked && <LockScreen state={state} onOpen={refresh} onRefresh={refresh} />}
+      {/* Terminals stay alive behind the lock screen, but hidden and out of reach. */}
+      <div className={unlocked ? "flex h-full" : "hidden"} inert={!unlocked}>
+        <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-side">
+          <div className={`drag flex shrink-0 items-center gap-[10px] px-5 pb-6 ${mac ? "pt-12" : "pt-5"}`}>
+            <Logo size={26} />
+            <span className="text-[16px] font-semibold">OpsLocker</span>
+          </div>
+          <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 pb-4">
+            <div className="space-y-[2px]">
+              {([["any", "All items"], ["server", "Servers"], ["login", "Logins"]] as const).map(([k, label]) => (
+                <button key={k} aria-current={all && kind === k ? "page" : undefined} className={nav(all && kind === k)} onClick={() => pick(EVERYTHING, k)}>
+                  <span className="flex-1">{label}</span>
+                  <span className="font-normal tabular-nums text-soft">{k === "any" ? items.length : items.filter((i) => i.kind === k).length}</span>
+                </button>
+              ))}
+            </div>
+            {projects.some(Boolean) && (
+              <div className="space-y-[2px]">
+                <h2 className="px-[10px] pb-1 text-[13px] font-medium text-soft">Projects</h2>
+                {projects.map((p) => (
+                  <button key={p} aria-current={!view && chosen === p ? "page" : undefined} className={nav(!view && chosen === p)} onClick={() => pick(p, "any")}>
+                    <span className="flex-1 truncate">{p || "No project"}</span>
+                    <span className="font-normal tabular-nums text-soft">{items.filter((i) => i.project === p).length}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {sessions.length > 0 && (
+              <div className="space-y-[2px]">
+                <h2 className="px-[10px] pb-1 text-[13px] font-medium text-soft">Open terminals</h2>
+                {sessions.map((s) => (
+                  <div key={s.id} className={`${nav(view === s.id)} !py-0 !pr-1`}>
+                    <button className="flex min-w-0 flex-1 items-center gap-[9px] py-2 text-left" onClick={() => setView(s.id)}>
+                      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${s.ended ? "border border-soft" : "bg-live-dot"}`} />
+                      <span className="truncate">{s.item.name}</span>
+                      {s.ended && <span className="font-normal text-soft">ended</span>}
+                    </button>
+                    <button aria-label={`Close terminal for ${s.item.name}`} title="Close" className="rounded-[5px] p-[5px] text-soft hover:bg-chosen hover:text-ink" onClick={() => close(s.id)}><X size={14} /></button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </nav>
+          <div className="mx-3 shrink-0 space-y-[2px] border-t border-line pb-3 pt-2">
+            <button className={nav(false)} onClick={() => setSettings(true)}>Settings</button>
+            <button className={nav(false)} onClick={() => api.lock()}><span className="flex-1">Lock</span><span className="text-soft">{mac ? "⌘L" : "Ctrl+L"}</span></button>
+          </div>
+        </aside>
+
+        <main className="relative min-w-0 flex-1 bg-surface">
+          <div className={`flex h-full flex-col ${view ? "invisible" : ""}`} inert={!!view}>
+            <div className="drag flex shrink-0 items-center gap-3 px-8 pb-6 pt-5 max-[960px]:px-5">
+              <div className="relative min-w-0 flex-1">
+                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-soft" />
+                <input ref={search} autoFocus className="field !pl-9 !pr-16 max-[960px]:!pr-3" aria-label="Search" value={query} spellCheck={false}
+                  placeholder="Search servers and logins" onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter" && query && found[0]) go(found[0]); if (e.key === "Escape") setQuery(""); }} />
+                <span aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-soft max-[960px]:hidden">{mac ? "⌘K" : "Ctrl+K"}</span>
+              </div>
+              <Choice label="Environment" value={env} onChange={setEnv} options={[{ value: "any" as const, label: "All" }, ...envs]} />
+              <button className="btn btn-main" onClick={() => setForm({ item: null })}>Add item</button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 max-[960px]:px-5">
+              {items.length === 0 ? (
+                <div className="mx-auto mt-[14vh] max-w-[380px]">
+                  <h1 className="text-[20px] font-semibold leading-7">Add your first server</h1>
+                  <p className="mb-5 mt-1 text-soft">Save its address with a PEM key or password, then connect with one click. You can also save website logins.</p>
+                  <button className="btn btn-main" onClick={() => setForm({ item: null })}>Add item</button>
+                </div>
+              ) : found.length === 0 ? (
+                <p className="mt-6 text-soft">Nothing matches. <button className="text-link hover:underline" onClick={() => { setQuery(""); setEnv("any"); pick(EVERYTHING, "any"); }}>Show all items</button></p>
+              ) : (
+                groups.map((g) => (
+                  <section key={g.name} className="mb-6">
+                    <h2 className="mb-[10px] text-[16px] font-semibold leading-6">{g.name || "No project"}</h2>
+                    <div className="overflow-hidden rounded-[8px] border border-line">
+                      <table className="w-full table-fixed border-separate border-spacing-0" aria-label={g.name || "No project"}>
+                        <colgroup><col className="w-[25%] max-[960px]:w-auto" /><col className="max-[960px]:hidden" /><col className="w-[92px]" /><col className="w-[288px] max-[960px]:w-[196px]" /></colgroup>
+                        <tbody>
+                          {g.items.map((i) => (
+                            <ItemRow key={i.id} item={i} first={!!query && i === found[0]} busy={connecting.includes(i.id)} live={!!live(i)}
+                              onGo={() => go(i)} onCopy={() => copy(i)} onEdit={() => setForm({ item: i })} />
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                ))
+              )}
+            </div>
+          </div>
+          {sessions.map((s) => (
+            <TerminalView key={s.id} session={s} visible={unlocked && view === s.id} mac={mac} onClose={() => close(s.id)}
+              onAnother={() => connect(items.find((i) => i.id === s.item.id) ?? s.item)}
+              onReconnect={() => { close(s.id); void connect(items.find((i) => i.id === s.item.id) ?? s.item); }} />
+          ))}
+          {note && (
+            <div role={note.bad ? "alert" : "status"} className={`absolute bottom-5 left-1/2 flex w-max max-w-[88%] -translate-x-1/2 items-start gap-3 rounded-[8px] px-4 py-3 text-white shadow-[0_8px_24px_rgb(20_23_31/0.24)] ${note.bad ? "bg-[#b42a1f]" : "border border-white/15 bg-[#262c36]"}`}>
+              <span className="selectable">{note.text}</span>
+              <button aria-label="Dismiss" className="mt-[2px]" onClick={() => setNote(null)}><X size={16} /></button>
+            </div>
+          )}
+        </main>
+
+        {form && (
+          <ItemForm key={form.item?.id ?? "new"} item={form.item} projects={projects.filter(Boolean)} project={chosen === EVERYTHING ? "" : chosen}
+            onClose={() => setForm(null)}
+            onDeleted={() => { setForm(null); void refresh(); say("Deleted."); }}
+            onSaved={(i, keyPath) => {
+              setForm(null);
+              void refresh();
+              if (keyPath) say(`Saved. The original key at ${keyPath} is still unprotected. Test the connection to ${i.name}, then delete that file.`, { stay: true });
+              else say("Saved.");
+            }} />
+        )}
+        {settings && <Settings state={state} onClose={() => setSettings(false)} onChanged={() => void refresh()} say={say} />}
+        {question && (
+          <HostQuestion key={question.q.question} item={question.item} q={question.q} onCancel={() => setQuestion(null)}
+            onTrust={() => connect(question.item, question.q.fingerprint)}
+            onForget={() => attempt(async () => { await api.forgetHost(question.item.id); await connect(question.item); })} />
+        )}
+      </div>
+    </>
+  );
+}

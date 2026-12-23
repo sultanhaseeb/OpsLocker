@@ -1,0 +1,6 @@
+/dist/
+/frontend/dist/
+/frontend/node_modules/
+*.syso
+*.oplk
+.DS_Store

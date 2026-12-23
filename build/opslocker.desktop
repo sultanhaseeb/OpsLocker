@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpsLocker
+Comment=Your servers, keys and logins, encrypted on this computer
+Exec=opslocker
+Icon=opslocker
+Categories=Development;Utility;Security;
+Keywords=ssh;devops;password;server;
+StartupWMClass=io.github.sultanhaseeb.opslocker
+Terminal=false

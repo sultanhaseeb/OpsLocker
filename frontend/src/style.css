@@ -1,0 +1,161 @@
+@import "tailwindcss";
+@import "@fontsource/geist-sans/latin-400.css";
+@import "@fontsource/geist-sans/latin-500.css";
+@import "@fontsource/geist-sans/latin-600.css";
+@import "@fontsource/geist-mono/latin-400.css";
+@import "@fontsource/geist-mono/latin-600.css";
+@import "@xterm/xterm/css/xterm.css";
+
+/* White and grey, with one blue accent. Other colours appear only where they
+   mean something: the environment, a live connection, or a problem. */
+@theme inline {
+  --font-sans: "Geist Sans", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --color-surface: var(--surface);
+  --color-side: var(--side);
+  --color-hover: var(--hover);
+  --color-chosen: var(--chosen);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-ink: var(--ink);
+  --color-mid: var(--mid);
+  --color-soft: var(--soft);
+  --color-accent: #1f5fe0;
+  --color-link: var(--link);
+  --color-live: var(--live);
+  --color-live-dot: var(--live-dot);
+  --color-danger: var(--prod);
+  --color-prod: var(--prod);
+  --color-prod-bg: var(--prod-bg);
+  --color-staging: var(--staging);
+  --color-staging-bg: var(--staging-bg);
+  --color-dev: var(--dev);
+  --color-dev-bg: var(--dev-bg);
+  --color-screen: #12151c;
+}
+
+:root {
+  color-scheme: light;
+  --surface: #ffffff;
+  --side: #f6f7f9;
+  --hover: #f8f9fb;
+  --chosen: #e6e9ef;
+  --line: #e3e6eb;
+  --edge: #cdd2db;
+  --ink: #14171f;
+  --mid: #3d4452;
+  --soft: #545c6b;
+  --link: #1f5fe0;
+  --live: #12694a;
+  --live-dot: #17855a;
+  --prod: #a5231a;
+  --prod-bg: #fdeceb;
+  --staging: #7a4b00;
+  --staging-bg: #fcf2da;
+  --dev: #35506b;
+  --dev-bg: #e9eff5;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #15181e;
+  --side: #0f1115;
+  --hover: #1a1e25;
+  --chosen: #262c36;
+  --line: #282d36;
+  --edge: #3c434f;
+  --ink: #eceef2;
+  --mid: #c5cad3;
+  --soft: #9aa2b0;
+  --link: #8db0f7;
+  --live: #74cda6;
+  --live-dot: #3fae80;
+  --prod: #f7a79f;
+  --prod-bg: #3a1c1a;
+  --staging: #ebc270;
+  --staging-bg: #362a10;
+  --dev: #abc7e2;
+  --dev-bg: #1f2c39;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+button { cursor: default; }
+input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.drag { --wails-draggable: drag; }
+
+@utility field {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  &::placeholder { color: var(--soft); opacity: 1; }
+  &:focus { outline: 2px solid var(--link); outline-offset: -1px; }
+}
+
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  white-space: nowrap;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
+  &:disabled { opacity: 0.55; }
+  &:hover:not(:disabled) { background: var(--hover); border-color: var(--soft); }
+}
+
+@utility btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--mid);
+  font-weight: 400;
+  padding: 0 10px;
+  &:hover:not(:disabled) { background: var(--chosen); border-color: transparent; color: var(--ink); }
+}
+
+@utility btn-main {
+  height: 38px;
+  padding: 0 16px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: #1f5fe0;
+  color: #fff;
+  &:hover:not(:disabled) { background: #184db8; border-color: transparent; }
+}
+
+@utility btn-danger {
+  border-color: transparent;
+  background: #b42a1f;
+  color: #fff;
+  &:hover:not(:disabled) { background: #92211a; border-color: transparent; }
+}
+
+dialog { color: var(--ink); margin: auto; }
+dialog::backdrop { background: rgb(20 23 31 / 0.42); }
+:root[data-theme="dark"] dialog { border-color: var(--edge); }
+:root[data-theme="dark"] dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+
+.xterm { height: 100%; }
+.xterm .xterm-viewport { background-color: transparent !important; }

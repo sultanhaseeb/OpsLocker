@@ -1,0 +1,85 @@
+# Push a tag such as v1.0.0. This runs the tests, builds every download and
+# leaves a draft release for a maintainer to check and publish.
+name: Release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+permissions:
+  contents: read
+env:
+  VERSION: ${{ github.ref_name }}
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  mac:
+    name: macOS
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: ./scripts/package-mac.sh
+        env:
+          ARCHS: arm64 amd64
+          DMG: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  linux-and-windows:
+    name: Linux and Windows
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev binutils-mingw-w64-x86-64
+      - run: ./scripts/package-linux.sh
+      - run: ./scripts/package-windows.sh
+        env:
+          SKIP_UI: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-and-windows
+          if-no-files-found: error
+          path: |
+            dist/*.deb
+            dist/*.exe
+
+  release:
+    name: Draft release
+    needs: [mac, linux-and-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: files
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Record how the files were built
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: files/*
+      - name: Create the draft
+        run: gh release create "$VERSION" files/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "OpsLocker $VERSION"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,121 @@
+# OpsLocker
+
+[![CI](https://github.com/sultanhaseeb/OpsLocker/actions/workflows/ci.yml/badge.svg)](https://github.com/sultanhaseeb/OpsLocker/actions/workflows/ci.yml)
+[![Licence: Apache 2.0](https://img.shields.io/badge/licence-Apache_2.0-blue)](LICENSE)
+
+Keep your servers, SSH keys and logins in one encrypted file on your laptop, and
+connect with one click. There is no account, no server and no cloud.
+
+![The OpsLocker window with servers and logins grouped by project](docs/screenshot.png)
+
+- **Servers:** save the address, username, PEM key or password. Click
+  Connect to open an SSH terminal inside the app.
+- **Logins:** save the web address, username and password. Click to open the
+  site, or copy the password.
+- **Projects and environments:** group by project. Dev, staging and prod
+  each have a label, and a prod terminal has a red line.
+
+## Install
+
+Download the file for your system from the [Releases page](https://github.com/sultanhaseeb/OpsLocker/releases):
+
+| System | File |
+| --- | --- |
+| macOS 13 or later | `.dmg` |
+| Windows 10 or 11 | `.exe` |
+| Ubuntu 24.04, Debian 13 or later | `.deb` |
+
+The downloads are not signed yet, so macOS and Windows warn you the first time.
+Check the file first. This confirms that GitHub built it from this repository:
+
+```sh
+gh attestation verify <file> --repo sultanhaseeb/OpsLocker
+```
+
+You can also compare it with `SHA256SUMS.txt` on the release. Then:
+
+- **macOS:** open the app once, then go to System Settings, Privacy & Security, and
+  choose Open Anyway.
+- **Windows:** choose More info, then Run anyway.
+- **Linux:** `sudo apt install ./opslocker_*.deb`
+
+## Build it yourself
+
+```sh
+git clone https://github.com/sultanhaseeb/OpsLocker.git
+cd OpsLocker
+```
+
+You need Go 1.26 or later and Node 22 or later. Macs also need Xcode's command
+line tools (`xcode-select --install`), and Linux needs `libgtk-4-dev` and
+`libwebkitgtk-6.0-dev`.
+
+```sh
+make run    # build and start
+make test   # all tests; the SSH tests use a local sshd when there is one
+make mac    # or: make linux, make windows
+```
+
+
+## Security
+
+**How the file is protected**
+
+- Argon2id (256 MiB, 3 passes) turns your master password into a key. That key
+  unwraps a random data key, and XChaCha20-Poly1305 encrypts everything with it,
+  including names and addresses.
+- Passwords and private keys are encrypted a second time inside the vault, and
+  opened only when you use them.
+- Saved private keys are never written to disk as plain text. SSH runs inside
+  the app.
+- The vault locks when you are idle, when the screen locks and when the laptop
+  sleeps. Copied passwords are cleared from the clipboard.
+- You confirm each server's fingerprint once. If it changes, OpsLocker stops
+  before it sends your login.
+- The window is blocked from loading anything from the internet.
+
+**What this protects you from:** a stolen or lost laptop, a leaked backup, and
+someone who uses your laptop while the vault is locked.
+
+**What it can't protect you from:** malware that is already running on your
+laptop. It can record your master password as you type, or read the app's memory
+while the vault is unlocked. No password manager can prevent that. For your most
+important servers, use short-lived credentials or a hardware key as well.
+
+**Know this too**
+
+- Nobody can recover a forgotten master password.
+- After you import a PEM file, the original is still on your disk. Test the
+  connection, then delete it.
+- Open terminals keep running while the vault is locked. They are hidden and take
+  no input.
+- Old backups still open with the master password they were made with.
+
+This code has not had an independent security review. To report a problem, see
+[SECURITY.md](SECURITY.md).
+
+## Where things are
+
+| Path | What it is |
+| --- | --- |
+| `internal/vault` | Encryption and the vault file |
+| `internal/sshx` | SSH connections and terminals |
+| `api.go` | Everything the window can ask for |
+| `frontend/src` | The interface (React and TypeScript) |
+
+The vault is `OpsLocker/vault.oplk` in your user config folder. On a Mac that is
+`~/Library/Application Support/OpsLocker`. Settings shows the exact path.
+
+## Contribute
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Planned next: one-click Kubernetes access
+and saved commands.
+
+**Maintainers:** to release, update `VERSION` and `CHANGELOG.md`, then push a tag such
+as `v1.0.0`. GitHub Actions tests it, builds every download and leaves a draft
+release to check and publish.
+
+## Licence
+
+[Apache 2.0](LICENSE). The libraries and fonts inside the app have their own
+licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
