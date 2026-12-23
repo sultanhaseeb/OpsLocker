@@ -35,7 +35,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-latest, script: package-mac.sh }
+          # An Intel Mac, because GitHub is short of the Apple silicon ones that
+          # macos-latest asks for. It builds the app for both.
+          - { name: macOS, os: macos-26-intel, script: package-mac.sh }
           - { name: Windows, os: ubuntu-24.04, script: package-windows.sh }
     runs-on: ${{ matrix.os }}
     steps:
@@ -51,3 +53,5 @@ jobs:
       - if: matrix.name == 'Windows'
         run: sudo apt-get update && sudo apt-get install -y binutils-mingw-w64-x86-64
       - run: ./scripts/${{ matrix.script }}
+        env:
+          ARCHS: arm64 amd64 # only the Mac script reads this

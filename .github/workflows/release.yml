@@ -15,7 +15,7 @@ jobs:
   mac:
     name: macOS
     needs: test
-    runs-on: macos-latest
+    runs-on: macos-26-intel # see ci.yml
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
