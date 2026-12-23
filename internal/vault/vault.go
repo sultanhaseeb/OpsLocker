@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,15 +31,16 @@ var (
 // Item is what is stored. Secret fields are sealed and never leave this
 // package except through Secret.
 type Item struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"` // "server" or "login"
-	Name     string `json:"name"`
-	Project  string `json:"project"`
-	Env      string `json:"env"` // "", "dev", "staging" or "prod"
-	URL      string `json:"url,omitempty"`
-	Host     string `json:"host,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	Username string `json:"username,omitempty"`
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"` // "server" or "login"
+	Name     string   `json:"name"`
+	Project  string   `json:"project"`
+	Env      string   `json:"env"` // the ID of an Env, or empty
+	Tags     []string `json:"tags,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Host     string   `json:"host,omitempty"`
+	Port     int      `json:"port,omitempty"`
+	Username string   `json:"username,omitempty"`
 
 	KeyType        string `json:"keyType,omitempty"`
 	KeyFingerprint string `json:"keyFingerprint,omitempty"`
@@ -89,6 +91,7 @@ type body struct {
 	Items []Item             `json:"items"`
 	Hosts map[string]HostKey `json:"hosts"`
 	Prefs Prefs              `json:"prefs"`
+	Envs  []Env              `json:"envs"` // nil only in vaults from before it existed
 }
 
 // Vault is safe for use from several goroutines.
@@ -137,7 +140,7 @@ func (v *Vault) Create(password string) error {
 	if err := v.setKeys(password); err != nil {
 		return err
 	}
-	b := &body{Hosts: map[string]HostKey{}, Prefs: DefaultPrefs}
+	b := &body{Hosts: map[string]HostKey{}, Prefs: DefaultPrefs, Envs: slices.Clone(firstEnvs)}
 	if err := v.write(b); err != nil {
 		v.lock()
 		return err
@@ -194,6 +197,9 @@ func openBody(f *file, dataKey []byte) (*body, error) {
 	if b.Prefs.check() != nil {
 		b.Prefs = DefaultPrefs
 	}
+	if b.Envs == nil {
+		b.Envs = slices.Clone(oldEnvs)
+	}
 	return b, nil
 }
 
@@ -239,6 +245,51 @@ func (v *Vault) lock() {
 	wipe(v.dataKey)
 	wipe(v.secretKey)
 	v.dataKey, v.secretKey, v.body = nil, nil, nil
+}
+
+// CheckPassword says whether this is the master password of the open vault.
+func (v *Vault) CheckPassword(password string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.body == nil {
+		return ErrLocked
+	}
+	kek := v.kdf.derive(password)
+	defer wipe(kek)
+	check, err := v.wrapped.open(kek, v.kdf.aad())
+	if err != nil {
+		return errors.New("the master password is wrong")
+	}
+	wipe(check)
+	return nil
+}
+
+// Destroy locks the vault and deletes it with its backups in the same folder. It
+// touches only files that this package makes.
+func (v *Vault) Destroy() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.lock()
+	if err := v.DisableQuick(); err != nil {
+		return err
+	}
+	var files []string
+	for dir, pattern := range map[string]string{v.dir: "vault-replaced-*.oplk", filepath.Join(v.dir, backupDir): "vault-????-??-??.oplk"} {
+		found, _ := os.ReadDir(dir)
+		for _, f := range found {
+			if ok, _ := filepath.Match(pattern, f.Name()); ok {
+				files = append(files, filepath.Join(dir, f.Name()))
+			}
+		}
+	}
+	// The vault goes last: if a backup cannot be deleted, the profile is still listed.
+	for _, f := range append(files, v.Path()) {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not delete everything: %w", err)
+		}
+	}
+	_ = os.Remove(filepath.Join(v.dir, backupDir)) // only when it is empty
+	return nil
 }
 
 // ChangePassword also replaces the data key and encrypts everything again, so
@@ -292,7 +343,7 @@ func (v *Vault) ChangePassword(old, next string) error {
 }
 
 func (b *body) clone() *body {
-	c := &body{Prefs: b.Prefs, Hosts: make(map[string]HostKey, len(b.Hosts)), Items: make([]Item, len(b.Items))}
+	c := &body{Prefs: b.Prefs, Envs: slices.Clone(b.Envs), Hosts: make(map[string]HostKey, len(b.Hosts)), Items: make([]Item, len(b.Items))}
 	for k, h := range b.Hosts {
 		c.Hosts[k] = h
 	}
@@ -352,6 +403,13 @@ func (v *Vault) Item(id string) (Item, error) {
 func (v *Vault) Save(in Item, secrets map[string][]byte) (Item, error) {
 	var out Item
 	err := v.change(func(b *body) error {
+		if in.Env != "" && b.env(in.Env) < 0 {
+			return errNoEnv
+		}
+		var err error
+		if in.Tags, err = b.cleanTags(in.Tags, in.ID); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		idx := -1
 		if in.ID == "" {
@@ -492,10 +550,11 @@ func (v *Vault) write(b *body) error {
 		return err
 	}
 	v.dailyBackup()
-	return writeAtomic(v.Path(), raw)
+	return WriteAtomic(v.Path(), raw)
 }
 
-func writeAtomic(path string, data []byte) error {
+// WriteAtomic replaces a file in one step. Only this user can read it.
+func WriteAtomic(path string, data []byte) error {
 	t, err := os.CreateTemp(filepath.Dir(path), ".tmp-*") // created with mode 0600
 	if err != nil {
 		return err
@@ -525,7 +584,7 @@ func (v *Vault) dailyBackup() {
 	if _, err := os.Stat(dst); err == nil {
 		return
 	}
-	if os.MkdirAll(dir, 0o700) != nil || writeAtomic(dst, raw) != nil {
+	if os.MkdirAll(dir, 0o700) != nil || WriteAtomic(dst, raw) != nil {
 		return
 	}
 	old, _ := filepath.Glob(filepath.Join(dir, "vault-????-??-??.oplk"))
@@ -547,7 +606,7 @@ func (v *Vault) Export(dst string) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(dst, raw)
+	return WriteAtomic(dst, raw)
 }
 
 // Restore replaces the vault with a backup and keeps the replaced file beside
@@ -575,7 +634,7 @@ func (v *Vault) Restore(src string) error {
 	}
 	if cur, err := os.ReadFile(v.Path()); err == nil {
 		name := strings.TrimSuffix(FileName, ".oplk") + "-replaced-" + time.Now().Format("20060102-150405") + ".oplk"
-		if err := writeAtomic(filepath.Join(v.dir, name), cur); err != nil {
+		if err := WriteAtomic(filepath.Join(v.dir, name), cur); err != nil {
 			return err
 		}
 	}
@@ -583,5 +642,5 @@ func (v *Vault) Restore(src string) error {
 	if err := v.DisableQuick(); err != nil {
 		return err
 	}
-	return writeAtomic(v.Path(), raw)
+	return WriteAtomic(v.Path(), raw)
 }

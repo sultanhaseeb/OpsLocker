@@ -87,7 +87,7 @@ func (v *Vault) saveQuick(q *quick) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(v.quickPath(), raw)
+	return WriteAtomic(v.quickPath(), raw)
 }
 
 func wrapQuick(chip Chip, dataKey []byte) (*quick, []byte, error) {

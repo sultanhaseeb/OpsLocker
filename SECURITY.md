@@ -18,6 +18,7 @@ Only the latest release gets fixes.
 - Opening a vault, or learning what is in it, without the master password
 - Changing a vault file without OpsLocker noticing
 - Getting secrets out of the app while it is locked
+- Reaching one profile's items or terminals from another profile
 - Getting past Touch ID without a fingerprint that was set up on the Mac
 - Connecting to a server whose identity has changed without a warning
 - Making the app's page run someone else's code, or send data out

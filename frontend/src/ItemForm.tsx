@@ -1,16 +1,20 @@
 import { useState, type FormEvent } from "react";
-import { api, envs, message, type Env, type Item, type ItemInput, type Kind, type PickedKey } from "./api";
+import { api, message, type Item, type ItemInput, type Kind, type PickedKey } from "./api";
+import { EnvChoice } from "./envs";
+import { TagInput, withText } from "./tags";
 import { Choice, Dialog, Field, Footer, Problem } from "./ui";
 
-export function ItemForm({ item, project, projects, onClose, onSaved, onDeleted }: {
-  item: Item | null; project: string; projects: string[];
+export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSaved, onDeleted }: {
+  item: Item | null; project: string; projects: string[]; known: string[]; onEnvs: () => Promise<void>;
   onClose: () => void; onSaved: (i: Item, keyPath: string) => void; onDeleted: () => void;
 }) {
   const [kind, setKind] = useState<Kind>(item?.kind ?? "server");
   const [f, setF] = useState({
-    name: item?.name ?? "", project: item?.project ?? project, env: (item?.env ?? "") as Env, url: item?.url ?? "",
+    name: item?.name ?? "", project: item?.project ?? project, env: item?.env ?? "", url: item?.url ?? "",
     host: item?.host ?? "", port: String(item?.port || 22), username: item?.username ?? "",
   });
+  const [tags, setTags] = useState(item?.tags ?? []);
+  const [tagText, setTagText] = useState(""); // typed, but not a tag yet
   const [password, setPassword] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
   const [picked, setPicked] = useState<PickedKey | null>(null);
@@ -45,7 +49,7 @@ export function ItemForm({ item, project, projects, onClose, onSaved, onDeleted 
     e.preventDefault();
     void attempt(async () => {
       const input: ItemInput = {
-        ...f, id: item?.id ?? "", kind, port: Number(f.port) || 0, password, passphrase,
+        ...f, tags: withText(tags, tagText), id: item?.id ?? "", kind, port: Number(f.port) || 0, password, passphrase,
         keyToken: picked?.token ?? "", keyText: pasting ? keyText : "", removeKey,
       };
       onSaved(await api.save(input), picked?.path ?? "");
@@ -85,11 +89,8 @@ export function ItemForm({ item, project, projects, onClose, onSaved, onDeleted 
             </Field>
             <datalist id="projects">{projects.map((p) => <option key={p} value={p} />)}</datalist>
           </div>
-          <div>
-            <span className="mb-[6px] block font-medium">Environment</span>
-            <Choice wide label="Environment" value={f.env} onChange={(env) => setF((x) => ({ ...x, env }))}
-              options={[{ value: "" as Env, label: "None" }, ...envs]} />
-          </div>
+          <EnvChoice value={f.env} onChange={(env) => setF((x) => ({ ...x, env }))} onAdded={onEnvs} />
+          <TagInput tags={tags} text={tagText} known={known} onChange={(t, text) => { setTags(t); setTagText(text); }} />
 
           {kind === "login" ? (
             <div className="grid grid-cols-[3fr_2fr] gap-4">

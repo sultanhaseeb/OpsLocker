@@ -1,26 +1,30 @@
 import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, envs, message, type AppState, type ConnectResult, type Env, type Item, type Kind } from "./api";
+import { api, message, type AppState, type ConnectResult, type Env, type Item, type Kind } from "./api";
+import { Envs } from "./envs";
 import { HostQuestion } from "./HostQuestion";
 import { ItemForm } from "./ItemForm";
 import { ItemRow } from "./ItemRow";
 import { LockScreen } from "./LockScreen";
-import { addSession, pump, removeSession, useSessions } from "./sessions";
+import { addSession, keepSessions, pump, removeSession, useSessions } from "./sessions";
+import { Select } from "./Select";
 import { Settings } from "./Settings";
+import { TagFilter } from "./tags";
 import { TerminalView } from "./TerminalView";
 import { Choice, Logo } from "./ui";
 
 const EVERYTHING = "\0all"; // not a name that a project can have
-const order: Record<string, number> = { prod: 0, staging: 1, dev: 2, "": 3 };
+const none: Env[] = [];
 
 export function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [project, setProject] = useState(EVERYTHING);
   const [kind, setKind] = useState<Kind | "any">("any");
-  const [env, setEnv] = useState<Env | "any">("any");
+  const [env, setEnv] = useState("any");
+  const [picked, setTags] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const [view, setView] = useState(""); // a session's ID, or empty for the list
+  const [wanted, setView] = useState(""); // a session's ID, or empty for the list
   const [form, setForm] = useState<{ item: Item | null } | null>(null);
   const [settings, setSettings] = useState(false);
   const [question, setQuestion] = useState<{ item: Item; q: ConnectResult } | null>(null);
@@ -28,9 +32,11 @@ export function App() {
   const [note, setNote] = useState<{ text: string; bad?: boolean; stay?: boolean } | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const sessions = useSessions();
+  const view = sessions.some((x) => x.id === wanted) ? wanted : ""; // it can be closed from elsewhere
 
   const refresh = useCallback(async () => {
     const s = await api.state();
+    if (s.unlocked) keepSessions(s.profile);
     setItems(s.unlocked ? await api.list() : []);
     setState(s);
   }, []);
@@ -46,6 +52,7 @@ export function App() {
     const off = api.onLocked(() => {
       // Leave nothing from the vault on the page.
       setItems([]); setForm(null); setSettings(false); setQuestion(null); setNote(null); setQuery("");
+      setProject(EVERYTHING); setKind("any"); setEnv("any"); setTags([]);
       void refresh();
     });
     let last = 0;
@@ -60,6 +67,8 @@ export function App() {
   }, [refresh]);
 
   const unlocked = !!state?.unlocked;
+  const envs = state?.envs ?? none;
+  const profile = state?.profiles.find((p) => p.id === state.profile);
   const mac = state?.platform === "darwin";
 
   useEffect(() => {
@@ -81,16 +90,25 @@ export function App() {
 
   const projects = useMemo(() => [...new Set(items.map((i) => i.project))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b))), [items]);
   const chosen = project !== EVERYTHING && !projects.includes(project) ? EVERYTHING : project;
+  const filter = envs.some((e) => e.id === env) ? env : "any";
+  const known = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort((a, b) => a.localeCompare(b)), [items]);
+  const tags = useMemo(() => picked.filter((t) => known.includes(t)), [picked, known]);
   const found = useMemo(() => {
+    const place = (id: string) => { const n = envs.findIndex((e) => e.id === id); return n < 0 ? envs.length : n; };
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     return items
-      .filter((i) => (chosen === EVERYTHING || i.project === chosen) && (kind === "any" || i.kind === kind) && (env === "any" || i.env === env))
+      .filter((i) => (chosen === EVERYTHING || i.project === chosen) && (kind === "any" || i.kind === kind) && (filter === "any" || i.env === filter) && tags.every((t) => i.tags.includes(t)))
       .filter((i) => {
-        const text = `${i.name} ${i.project} ${i.env} ${i.host} ${i.url} ${i.username}`.toLowerCase();
+        const text = `${i.name} ${i.project} ${envs[place(i.env)]?.name ?? ""} ${i.tags.join(" ")} ${i.host} ${i.url} ${i.username}`.toLowerCase();
         return words.every((w) => text.includes(w));
       })
-      .sort((a, b) => projects.indexOf(a.project) - projects.indexOf(b.project) || order[a.env] - order[b.env] || a.name.localeCompare(b.name));
-  }, [items, chosen, kind, env, query, projects]);
+      .sort((a, b) => projects.indexOf(a.project) - projects.indexOf(b.project) || place(a.env) - place(b.env) || a.name.localeCompare(b.name) || a.tags.join().localeCompare(b.tags.join()));
+  }, [items, chosen, kind, filter, tags, query, projects, envs]);
+  // Offer only the tags that still lead somewhere, and the chosen ones first.
+  const offered = useMemo(() => known
+    .map((name) => ({ name, count: found.filter((i) => i.tags.includes(name)).length }))
+    .filter((t) => t.count > 0 || tags.includes(t.name))
+    .sort((a, b) => Number(tags.includes(b.name)) - Number(tags.includes(a.name))), [known, found, tags]);
   const groups = projects.map((p) => ({ name: p, items: found.filter((i) => i.project === p) })).filter((g) => g.items.length);
 
   async function connect(item: Item, accept = "") {
@@ -99,7 +117,7 @@ export function App() {
     try {
       const r = await api.connect(item.id, accept, 110, 32);
       if (r.question) return setQuestion({ item, q: r });
-      addSession(r.session, item);
+      addSession(r.session, state!.profile, item);
       setView(r.session);
     } catch (e) {
       say(message(e), { bad: true });
@@ -120,19 +138,23 @@ export function App() {
   });
   const close = (id: string) => { removeSession(id); if (view === id) setView(""); };
   const pick = (p: string, k: Kind | "any") => { setProject(p); setKind(k); setView(""); };
+  const reset = () => { setProject(EVERYTHING); setEnv("any"); setTags([]); };
   const nav = (on: boolean) => `flex w-full items-center gap-2 rounded-[6px] px-[10px] py-2 text-left focus-visible:-outline-offset-2 ${on ? "bg-chosen font-medium" : "hover:bg-chosen/60"}`;
   const all = !view && chosen === EVERYTHING;
 
   if (!state) return null;
   return (
-    <>
-      {!unlocked && <LockScreen state={state} onOpen={refresh} onRefresh={refresh} onNote={(t) => say(t, { bad: true })} />}
+    <Envs.Provider value={envs}>
+      {!unlocked && <LockScreen key={state.profile} state={state} terminals={sessions.filter((s) => !s.ended)} onOpen={refresh} onRefresh={refresh} onNote={(t) => say(t, { bad: true })} />}
       {/* Terminals stay alive behind the lock screen, but hidden and out of reach. */}
       <div className={unlocked ? "flex h-full" : "hidden"} inert={!unlocked}>
         <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-side">
           <div className={`drag flex shrink-0 items-center gap-[10px] px-5 pb-6 ${mac ? "pt-12" : "pt-5"}`}>
             <Logo size={26} />
-            <span className="text-[16px] font-semibold">OpsLocker</span>
+            <div className="min-w-0">
+              <div className="text-[16px] font-semibold">OpsLocker</div>
+              <div className="truncate text-[13px] leading-[18px] text-soft" title={profile?.name}>{profile?.name}</div>
+            </div>
           </div>
           <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 pb-4">
             <div className="space-y-[2px]">
@@ -172,6 +194,7 @@ export function App() {
           </nav>
           <div className="mx-3 shrink-0 space-y-[2px] border-t border-line pb-3 pt-2">
             <button className={nav(false)} onClick={() => setSettings(true)}>Settings</button>
+            <button className={nav(false)} onClick={() => api.lock()}>Switch profile</button>
             <button className={nav(false)} onClick={() => api.lock()}><span className="flex-1">Lock</span><span className="text-soft">{mac ? "⌘L" : "Ctrl+L"}</span></button>
           </div>
         </aside>
@@ -186,9 +209,26 @@ export function App() {
                   onKeyDown={(e) => { if (e.key === "Enter" && query && found[0]) go(found[0]); if (e.key === "Escape") setQuery(""); }} />
                 <span aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-soft max-[960px]:hidden">{mac ? "⌘K" : "Ctrl+K"}</span>
               </div>
-              <Choice label="Environment" value={env} onChange={setEnv} options={[{ value: "any" as const, label: "All" }, ...envs]} />
+              {envs.length > 0 && (envs.reduce((n, e) => n + e.name.length, 0) <= 20 && envs.length <= 3 ? (
+                <Choice label="Environment" value={filter} onChange={setEnv} options={[{ value: "any", label: "All" }, ...envs.map((e) => ({ value: e.id, label: e.name }))]} />
+              ) : (
+                <div className="w-[180px] shrink-0">
+                  <Select label="Environment" value={filter} onChange={setEnv} options={[{ value: "any", label: "All environments" }, ...envs.map((e) => ({ value: e.id, label: e.name }))]} />
+                </div>
+              ))}
               <button className="btn btn-main" onClick={() => setForm({ item: null })}>Add item</button>
             </div>
+            {(projects.some(Boolean) || known.length > 0) && (
+              <div className="-mt-4 flex max-h-[88px] shrink-0 items-start gap-3 overflow-y-auto px-8 pb-5 pt-1 max-[960px]:px-5">
+                {projects.some(Boolean) && (
+                  <Select small label="Project" value={chosen} on={chosen !== EVERYTHING} onChange={setProject}
+                    options={[{ value: EVERYTHING, label: "All projects", count: items.length },
+                      ...projects.map((p) => ({ value: p, label: p || "No project", count: items.filter((i) => i.project === p).length }))]} />
+                )}
+                <TagFilter tags={offered} chosen={tags} onChange={setTags} />
+                {(chosen !== EVERYTHING || filter !== "any" || tags.length > 0) && <button className="h-[30px] shrink-0 text-link hover:underline" onClick={reset}>Clear filters</button>}
+              </div>
+            )}
             <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 max-[960px]:px-5">
               {items.length === 0 ? (
                 <div className="mx-auto mt-[14vh] max-w-[380px]">
@@ -197,14 +237,14 @@ export function App() {
                   <button className="btn btn-main" onClick={() => setForm({ item: null })}>Add item</button>
                 </div>
               ) : found.length === 0 ? (
-                <p className="mt-6 text-soft">Nothing matches. <button className="text-link hover:underline" onClick={() => { setQuery(""); setEnv("any"); pick(EVERYTHING, "any"); }}>Show all items</button></p>
+                <p className="mt-6 text-soft">Nothing matches. <button className="text-link hover:underline" onClick={() => { setQuery(""); reset(); setKind("any"); }}>Show all items</button></p>
               ) : (
                 groups.map((g) => (
                   <section key={g.name} className="mb-6">
                     <h2 className="mb-[10px] text-[16px] font-semibold leading-6">{g.name || "No project"}</h2>
                     <div className="overflow-hidden rounded-[8px] border border-line">
                       <table className="w-full table-fixed border-separate border-spacing-0" aria-label={g.name || "No project"}>
-                        <colgroup><col className="w-[25%] max-[960px]:w-auto" /><col className="max-[960px]:hidden" /><col className="w-[92px]" /><col className="w-[288px] max-[960px]:w-[196px]" /></colgroup>
+                        <colgroup><col className="w-[25%] max-[960px]:w-auto" /><col className="max-[960px]:hidden" /><col className="w-[112px]" /><col className="w-[288px] max-[960px]:w-[196px]" /></colgroup>
                         <tbody>
                           {g.items.map((i) => (
                             <ItemRow key={i.id} item={i} first={!!query && i === found[0]} busy={connecting.includes(i.id)} live={!!live(i)}
@@ -232,7 +272,7 @@ export function App() {
         </main>
 
         {form && (
-          <ItemForm key={form.item?.id ?? "new"} item={form.item} projects={projects.filter(Boolean)} project={chosen === EVERYTHING ? "" : chosen}
+          <ItemForm key={form.item?.id ?? "new"} item={form.item} projects={projects.filter(Boolean)} known={known} onEnvs={refresh} project={chosen === EVERYTHING ? "" : chosen}
             onClose={() => setForm(null)}
             onDeleted={() => { setForm(null); void refresh(); say("Deleted."); }}
             onSaved={(i, keyPath) => {
@@ -242,13 +282,14 @@ export function App() {
               else say("Saved.");
             }} />
         )}
-        {settings && <Settings state={state} onClose={() => setSettings(false)} onChanged={() => void refresh()} say={say} />}
+        {settings && <Settings state={state} profile={profile?.name ?? ""} count={(id) => items.filter((i) => i.env === id).length} onClose={() => setSettings(false)} onChanged={refresh} say={say}
+          onDeleted={() => { keepSessions(""); void refresh(); }} />}
         {question && (
           <HostQuestion key={question.q.question} item={question.item} q={question.q} onCancel={() => setQuestion(null)}
             onTrust={() => connect(question.item, question.q.fingerprint)}
             onForget={() => attempt(async () => { await api.forgetHost(question.item.id); await connect(question.item); })} />
         )}
       </div>
-    </>
+    </Envs.Provider>
   );
 }

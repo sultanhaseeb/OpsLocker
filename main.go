@@ -76,6 +76,7 @@ func main() {
 			TitleBar: application.MacTitleBarHiddenInset, // the page has its own drag areas
 		},
 	})
+	api.window = window.NativeWindow
 	for _, e := range []events.ApplicationEventType{events.Common.SystemWillSleep, events.Common.ScreenLocked} {
 		app.Event.OnApplicationEvent(e, func(*application.ApplicationEvent) { api.Lock() })
 	}

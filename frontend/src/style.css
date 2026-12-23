@@ -24,13 +24,19 @@
   --color-link: var(--link);
   --color-live: var(--live);
   --color-live-dot: var(--live-dot);
-  --color-danger: var(--prod);
-  --color-prod: var(--prod);
-  --color-prod-bg: var(--prod-bg);
-  --color-staging: var(--staging);
-  --color-staging-bg: var(--staging-bg);
-  --color-dev: var(--dev);
-  --color-dev-bg: var(--dev-bg);
+  --color-danger: var(--red);
+  --color-red: var(--red);
+  --color-red-bg: var(--red-bg);
+  --color-amber: var(--amber);
+  --color-amber-bg: var(--amber-bg);
+  --color-blue: var(--blue);
+  --color-blue-bg: var(--blue-bg);
+  --color-green: var(--green);
+  --color-green-bg: var(--green-bg);
+  --color-purple: var(--purple);
+  --color-purple-bg: var(--purple-bg);
+  --color-grey: var(--grey);
+  --color-grey-bg: var(--grey-bg);
   --color-screen: #12151c;
 }
 
@@ -48,12 +54,18 @@
   --link: #1f5fe0;
   --live: #12694a;
   --live-dot: #17855a;
-  --prod: #a5231a;
-  --prod-bg: #fdeceb;
-  --staging: #7a4b00;
-  --staging-bg: #fcf2da;
-  --dev: #35506b;
-  --dev-bg: #e9eff5;
+  --red: #a5231a;
+  --red-bg: #fdeceb;
+  --amber: #7a4b00;
+  --amber-bg: #fcf2da;
+  --blue: #35506b;
+  --blue-bg: #e9eff5;
+  --green: #17603f;
+  --green-bg: #e3f4ea;
+  --purple: #5f3c91;
+  --purple-bg: #f1eafa;
+  --grey: #4a5160;
+  --grey-bg: #eceef2;
 }
 
 :root[data-theme="dark"] {
@@ -70,12 +82,18 @@
   --link: #8db0f7;
   --live: #74cda6;
   --live-dot: #3fae80;
-  --prod: #f7a79f;
-  --prod-bg: #3a1c1a;
-  --staging: #ebc270;
-  --staging-bg: #362a10;
-  --dev: #abc7e2;
-  --dev-bg: #1f2c39;
+  --red: #f7a79f;
+  --red-bg: #3a1c1a;
+  --amber: #ebc270;
+  --amber-bg: #362a10;
+  --blue: #abc7e2;
+  --blue-bg: #1f2c39;
+  --green: #8fd4b0;
+  --green-bg: #17301f;
+  --purple: #cdb6f0;
+  --purple-bg: #2d2241;
+  --grey: #c0c6d0;
+  --grey-bg: #2b303a;
 }
 
 html, body, #root { height: 100%; }
@@ -152,7 +170,7 @@ input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
   &:hover:not(:disabled) { background: #92211a; border-color: transparent; }
 }
 
-dialog { color: var(--ink); margin: auto; }
+dialog { color: var(--ink); margin: auto; scroll-padding-bottom: 96px; /* the footer covers the end */ }
 dialog::backdrop { background: rgb(20 23 31 / 0.42); }
 :root[data-theme="dark"] dialog { border-color: var(--edge); }
 :root[data-theme="dark"] dialog::backdrop { background: rgb(0 0 0 / 0.6); }

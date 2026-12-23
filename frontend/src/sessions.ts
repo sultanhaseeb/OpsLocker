@@ -6,6 +6,7 @@ import { api, type Chunk, type Item } from "./api";
 /** One open terminal. It lives outside React, so switching views keeps it. */
 export interface Session {
   id: string;
+  profile: string; // the ID of the profile it was opened in
   item: Item;
   term: Terminal;
   fit: FitAddon;
@@ -37,14 +38,14 @@ const theme = {
   brightBlue: "#b3cdf9", brightMagenta: "#dcc0ee", brightCyan: "#a2dae0", brightWhite: "#f5f7fa",
 };
 
-export function addSession(id: string, item: Item): Session {
+export function addSession(id: string, profile: string, item: Item): Session {
   const term = new Terminal({
     fontFamily: '"Geist Mono", ui-monospace, monospace',
     fontSize: 13.5, lineHeight: 1.25, scrollback: 10000, cursorBlink: true, theme,
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  const s: Session = { id, item, term, fit, ended: "" };
+  const s: Session = { id, profile, item, term, fit, ended: "" };
 
   const send = sender(id);
   term.onData((d) => send(new TextEncoder().encode(d)));
@@ -114,6 +115,11 @@ export function removeSession(id: string) {
   if (!s.ended) void api.closeSession(id).catch(() => {});
   s.term.dispose();
   publish(sessions.filter((x) => x.id !== id));
+}
+
+/** Removes the terminals that do not belong to this profile. */
+export function keepSessions(profile: string) {
+  sessions.filter((s) => s.profile !== profile).forEach((s) => removeSession(s.id));
 }
 
 export async function pump() {

@@ -1,9 +1,20 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, message, type AppState, type Prefs, type TouchID } from "./api";
+import { EnvSettings } from "./envs";
+import { Select } from "./Select";
 import { Choice, Dialog, Field, Footer, Problem } from "./ui";
 import { getTheme, setTheme, type Theme } from "./theme";
 
-export function Settings({ state, onClose, onChanged, say }: { state: AppState; onClose: () => void; onChanged: () => void; say: (t: string) => void }) {
+/** Brings a form that has just opened at the end of the dialog into view. */
+const reveal = (f: HTMLFormElement | null) => f?.scrollIntoView({ block: "end" });
+
+export function Settings({ state, profile, count, onClose, onChanged, onDeleted, say }: {
+  state: AppState; profile: string; count: (env: string) => number;
+  onClose: () => void; onChanged: () => Promise<void>; onDeleted: () => void; say: (t: string) => void;
+}) {
+  const [name, setName] = useState(profile);
+  const [deleting, setDeleting] = useState(false);
+  const [confirm, setConfirm] = useState("");
   const [theme, choose] = useState<Theme>(getTheme());
   const [changing, setChanging] = useState(false);
   const [current, setCurrent] = useState("");
@@ -20,7 +31,15 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
     setBusy(true);
     try { await fn(); } catch (e) { setProblem(message(e)); } finally { setBusy(false); }
   }
-  const prefs = (p: Partial<Prefs>) => attempt(async () => { await api.setPrefs({ ...state.prefs, ...p }); onChanged(); });
+  const prefs = (p: Partial<Prefs>) => attempt(async () => { await api.setPrefs({ ...state.prefs, ...p }); await onChanged(); });
+  const rename = () => {
+    if (name.trim() === profile) return setName(profile);
+    void attempt(async () => { await api.renameProfile(name); setName(name.trim()); await onChanged(); });
+  };
+  const remove = (e: FormEvent) => {
+    e.preventDefault();
+    void attempt(async () => { await api.deleteProfile(confirm); onDeleted(); });
+  };
   const change = (e: FormEvent) => {
     e.preventDefault();
     if (next !== repeat) return setProblem("The two new passwords are different.");
@@ -38,17 +57,22 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
   return (
     <Dialog title="Settings" onClose={onClose}>
       <div className="space-y-5 px-6 pb-6 pt-4">
+        <Field label="Profile name">
+          <input className="field" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} onBlur={rename}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+        </Field>
+        <EnvSettings count={count} onChanged={onChanged} />
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Lock when idle for">
-            <select className="field" value={state.prefs.autoLockMinutes} onChange={(e) => prefs({ autoLockMinutes: Number(e.target.value) })}>
-              {[1, 5, 10, 15, 30, 60].map((n) => <option key={n} value={n}>{n === 1 ? "1 minute" : `${n} minutes`}</option>)}
-            </select>
-          </Field>
-          <Field label="Clear copied passwords after">
-            <select className="field" value={state.prefs.clipboardSeconds} onChange={(e) => prefs({ clipboardSeconds: Number(e.target.value) })}>
-              {[10, 20, 30, 60].map((n) => <option key={n} value={n}>{n} seconds</option>)}
-            </select>
-          </Field>
+          <div>
+            <span className="mb-[6px] block font-medium">Lock when idle for</span>
+            <Select label="Lock when idle for" value={state.prefs.autoLockMinutes} onChange={(autoLockMinutes) => prefs({ autoLockMinutes })}
+              options={[1, 5, 10, 15, 30, 60].map((n) => ({ value: n, label: n === 1 ? "1 minute" : `${n} minutes` }))} />
+          </div>
+          <div>
+            <span className="mb-[6px] block font-medium">Clear copied passwords after</span>
+            <Select label="Clear copied passwords after" value={state.prefs.clipboardSeconds} onChange={(clipboardSeconds) => prefs({ clipboardSeconds })}
+              options={[10, 20, 30, 60].map((n) => ({ value: n, label: `${n} seconds` }))} />
+          </div>
         </div>
         {touch && (touch.available || touch.enabled) && (
           <div>
@@ -79,7 +103,7 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
           </button>
         </div>
         {changing ? (
-          <form onSubmit={change} className="space-y-3 border-t border-line pt-4">
+          <form ref={reveal} onSubmit={change} className="space-y-3 border-t border-line pt-4">
             <Field label="Current master password"><input className="field" type="password" autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} /></Field>
             <Field label="New master password" hint="At least 12 characters."><input className="field" type="password" value={next} onChange={(e) => setNext(e.target.value)} /></Field>
             <Field label="Repeat it"><input className="field" type="password" value={repeat} onChange={(e) => setRepeat(e.target.value)} /></Field>
@@ -88,8 +112,20 @@ export function Settings({ state, onClose, onChanged, say }: { state: AppState; 
               <button type="button" className="btn !h-[38px]" onClick={() => setChanging(false)}>Cancel</button>
             </div>
           </form>
+        ) : deleting ? (
+          <form ref={reveal} onSubmit={remove} className="space-y-3 border-t border-line pt-4">
+            <p><strong className="font-medium">Delete {profile}?</strong> This deletes its servers, logins and daily backups from this computer. You can't undo this. Backups you saved elsewhere stay.</p>
+            <Field label="Master password of this profile"><input className="field" type="password" autoFocus autoComplete="off" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
+            <div className="flex gap-2">
+              <button className="btn btn-danger !h-[38px]" disabled={busy || !confirm}>{busy ? "Deleting…" : "Delete profile"}</button>
+              <button type="button" className="btn !h-[38px]" onClick={() => { setDeleting(false); setConfirm(""); setProblem(""); }}>Keep it</button>
+            </div>
+          </form>
         ) : (
-          <button className="btn" onClick={() => setChanging(true)}>Change master password</button>
+          <div className="flex gap-2">
+            <button className="btn" onClick={() => setChanging(true)}>Change master password</button>
+            <button className="btn btn-quiet !text-danger" onClick={() => setDeleting(true)}>Delete profile</button>
+          </div>
         )}
         <Problem>{problem}</Problem>
       </div>

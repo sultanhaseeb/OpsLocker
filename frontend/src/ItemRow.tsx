@@ -1,10 +1,11 @@
 import { Copy, Globe, Pencil, Server } from "lucide-react";
-import { address, envLabel, type Item } from "./api";
-import { EnvChip } from "./ui";
+import { address, type Item } from "./api";
+import { EnvChip, useEnv } from "./envs";
 
 export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
   item: Item; first: boolean; busy: boolean; live: boolean; onGo: () => void; onCopy: () => void; onEdit: () => void;
 }) {
+  const env = useEnv(item.env);
   const server = item.kind === "server";
   const verb = !server ? "Open" : live ? "Show" : busy ? "Connecting…" : "Connect";
   const Icon = server ? Server : Globe;
@@ -14,7 +15,10 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
       <th scope="row" className={`${cell} text-left font-medium`}>
         <span className="flex items-center gap-3">
           <Icon size={17} strokeWidth={1.6} className="shrink-0 text-soft" aria-label={server ? "Server" : "Login"} />
-          <span className="truncate" title={item.name}>{item.name}</span>
+          <span className="min-w-0">
+            <span className="block truncate" title={item.name}>{item.name}</span>
+            {item.tags.length > 0 && <span className="block truncate text-[13px] font-normal leading-[18px] text-soft" title={item.tags.join(", ")}>{item.tags.join(", ")}</span>}
+          </span>
         </span>
       </th>
       <td className={`${cell} max-[960px]:hidden`}>
@@ -22,7 +26,7 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
           {server ? address(item) : item.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}
         </span>
       </td>
-      <td className={cell}><EnvChip env={item.env} /></td>
+      <td className={cell}><EnvChip id={item.env} /></td>
       <td className={cell}>
         <span className="flex items-center justify-end gap-1">
           {live && (
@@ -32,12 +36,12 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
           )}
           {first && !live && <span className="mr-2 text-soft max-[960px]:hidden">Press Enter</span>}
           {item.hasPassword && !live && !first && (
-            <button type="button" className="btn btn-quiet max-[960px]:!px-[9px]" title="Copy password" aria-label={`Copy password for ${item.name}`} onClick={onCopy}>
+            <button type="button" className="btn btn-quiet max-[960px]:!px-[9px]" title="Copy password" aria-label={`Copy password for ${[item.name, ...item.tags].join(", ")}`} onClick={onCopy}>
               <span className="max-[960px]:hidden">Copy password</span><Copy size={15} strokeWidth={1.7} className="min-[961px]:hidden" />
             </button>
           )}
-          <button type="button" aria-label={`Edit ${item.name}`} title="Edit" onClick={onEdit} className="btn btn-quiet !px-[9px]"><Pencil size={15} strokeWidth={1.7} /></button>
-          <button type="button" className="btn ml-1" disabled={busy} onClick={onGo} aria-label={`${verb} ${item.name}${item.env ? `, ${envLabel(item.env)}` : ""}`}>{verb}</button>
+          <button type="button" aria-label={`Edit ${[item.name, ...item.tags].join(", ")}`} title="Edit" onClick={onEdit} className="btn btn-quiet !px-[9px]"><Pencil size={15} strokeWidth={1.7} /></button>
+          <button type="button" className="btn ml-1" disabled={busy} onClick={onGo} aria-label={`${verb} ${item.name}${[env?.name, ...item.tags].filter(Boolean).map((x) => `, ${x}`).join("")}`}>{verb}</button>
         </span>
       </td>
     </tr>

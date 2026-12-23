@@ -1,52 +1,57 @@
-//go:build unix
-
 package touchid
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/sultanhaseeb/OpsLocker/internal/vault"
 )
 
-// script makes a stand-in helper, to test how its answers are read.
-func script(t *testing.T, body string) Helper {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "helper")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return Helper{Path: p}
+// fake answers in place of touchid.swift, to test how its answers are read.
+func fake(t *testing.T, command, input, output string) Sensor {
+	return Sensor{call: func(c string, in []byte, _ unsafe.Pointer) []byte {
+		if c != command || string(in) != input {
+			t.Errorf("got %s %s, want %s %s", c, in, command, input)
+		}
+		return []byte(output)
+	}}
 }
 
 func TestAnswers(t *testing.T) {
-	if (Helper{}).Available() {
-		t.Fatal("available without a helper")
+	if (Sensor{}).Available() {
+		t.Fatal("available without Touch ID in the build")
 	}
-	if !script(t, `[ "$1" = status ] && echo '{}'`).Available() {
+	if !fake(t, "status", "null", `{}`).Available() {
 		t.Fatal("not available")
 	}
-	h, p, err := script(t, `[ "$1" = create ] && echo '{"key":"AQI=","publicKey":"AwQ="}'`).Create()
+	h, p, err := fake(t, "create", "null", `{"key":"AQI=","publicKey":"AwQ="}`).Create()
 	if err != nil || string(h) != "\x01\x02" || string(p) != "\x03\x04" {
 		t.Fatalf("%v %v %v", h, p, err)
 	}
-	secret := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-	got, err := script(t, `[ "$1" = agree ] && [ "$(cat)" = '{"key":"AQI=","peer":"AwQ="}' ] && echo '{"secret":"`+secret+`"}'`).
-		Agree([]byte{1, 2}, []byte{3, 4})
+	secret := `{"secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`
+	got, err := fake(t, "agree", `{"key":"AQI=","peer":"AwQ="}`, secret).Agree([]byte{1, 2}, []byte{3, 4})
 	if err != nil || len(got) != 32 {
 		t.Fatalf("%v %v", got, err)
 	}
-	for code, want := range map[string]error{"cancelled": ErrCancelled, "stale": vault.ErrQuickStale} {
-		if _, err := script(t, `echo '{"error":"`+code+`"}'; exit 1`).Agree(nil, nil); !errors.Is(err, want) {
+	got, err = fake(t, "agree", `{"key":"AQI=","peer":"AwQ=","spot":{"x":10,"y":20.5}}`, secret).
+		In(nil, Spot{10, 20.5}).Agree([]byte{1, 2}, []byte{3, 4})
+	if err != nil || len(got) != 32 {
+		t.Fatalf("in a window: %v %v", got, err)
+	}
+	const ask = `{"key":null,"peer":null}`
+	for code, want := range map[string]error{"cancelled": ErrCancelled, "interrupted": ErrInterrupted, "stale": vault.ErrQuickStale} {
+		if _, err := fake(t, "agree", ask, `{"error":"`+code+`"}`).Agree(nil, nil); !errors.Is(err, want) {
 			t.Errorf("%s: %v", code, err)
 		}
 	}
-	for _, body := range []string{"exit 1", "echo nonsense", `echo '{}'`, `echo '{"secret":"AQI="}'`} {
-		if _, err := script(t, body).Agree(nil, nil); err == nil || !strings.Contains(err.Error(), "did not work") {
-			t.Errorf("%q: %v", body, err)
+	if errors.Is(ErrCancelled, ErrInterrupted) || !errors.Is(ErrInterrupted, ErrCancelled) {
+		t.Error("an interruption counts as cancelled, but not the other way round")
+	}
+	for _, out := range []string{"", "nonsense", `{}`, `{"secret":"AQI="}`} {
+		if _, err := fake(t, "agree", ask, out).Agree(nil, nil); err == nil || !strings.Contains(err.Error(), "did not work") {
+			t.Errorf("%q: %v", out, err)
 		}
 	}
 }

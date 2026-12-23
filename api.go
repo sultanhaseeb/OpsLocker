@@ -9,13 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/sultanhaseeb/OpsLocker/internal/profile"
 	"github.com/sultanhaseeb/OpsLocker/internal/sshx"
 	"github.com/sultanhaseeb/OpsLocker/internal/touchid"
 	"github.com/sultanhaseeb/OpsLocker/internal/vault"
@@ -24,22 +28,70 @@ import (
 // API is what the window can call. Its exported methods are reachable from the
 // page, so each one checks its input and the lock itself.
 type API struct {
-	vault *vault.Vault
-	touch touchid.Helper
-	ssh   *sshx.Manager
-	app   *application.App
+	profiles profile.Store
+	current  atomic.Pointer[opened]
+	touch    touchid.Sensor
+	ssh      *sshx.Manager
+	app      *application.App
+
+	screenLocked func() bool
+	window       func() unsafe.Pointer // the native window, for the fingerprint sign
 
 	mu        sync.Mutex
 	touched   time.Time
 	picked    map[string]pickedKey // keys chosen from disk, not saved yet
 	clipboard string               // what we put there and still have to clear
 	clearAt   time.Time
+	terminals string // the profile that the open terminals belong to
 }
+
+// opened is the profile that is chosen on the lock screen or in use. Its ID is
+// empty until there is a first profile.
+type opened struct {
+	id    string
+	vault *vault.Vault
+}
+
+// vault is the vault of the chosen profile. Work that takes a while should ask
+// once, because the user can lock it and choose another profile meanwhile.
+func (a *API) vault() *vault.Vault { return a.current.Load().vault }
 
 type pickedKey struct{ data []byte }
 
 func NewAPI(dir string) *API {
-	return &API{vault: vault.New(dir), touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{}}
+	a := &API{profiles: profile.Store{Dir: dir}, touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{},
+		screenLocked: screenLocked, window: func() unsafe.Pointer { return nil }}
+	a.choose(a.profiles.Last())
+	return a
+}
+
+// choose changes the profile and leaves the one before it locked.
+func (a *API) choose(id string) {
+	old := a.current.Swap(&opened{id, a.profiles.Vault(id)})
+	a.touch.Cancel()
+	if old != nil {
+		old.vault.Lock()
+	}
+}
+
+// unlocked runs when a profile was opened. Terminals of another profile must not
+// be in reach here, so they are closed. It returns false when the user chose
+// another profile in the meantime.
+func (a *API) unlocked(p *opened) bool {
+	if a.current.Load() != p {
+		p.vault.Lock()
+		return false
+	}
+	a.touch.Cancel()
+	a.mu.Lock()
+	other := a.terminals != p.id
+	a.terminals = p.id
+	a.mu.Unlock()
+	if other {
+		a.ssh.CloseAll()
+	}
+	_ = a.profiles.Opened(p.id) // only to choose it next time
+	return true
 }
 
 func (a *API) start(app *application.App) {
@@ -53,7 +105,7 @@ func (a *API) start(app *application.App) {
 
 func (a *API) shutdown() {
 	a.ssh.CloseAll()
-	a.vault.Lock()
+	a.vault().Lock()
 	a.clearClipboard(true)
 }
 
@@ -62,46 +114,104 @@ func now() time.Time { return time.Now().Round(0) }
 
 func (a *API) tick() {
 	a.clearClipboard(false)
-	if !a.vault.Unlocked() {
+	if !a.vault().Unlocked() {
 		return
 	}
-	limit := time.Duration(a.vault.Prefs().AutoLockMinutes) * time.Minute
+	limit := time.Duration(a.vault().Prefs().AutoLockMinutes) * time.Minute
 	a.mu.Lock()
 	idle := now().Sub(a.touched)
 	a.mu.Unlock()
-	if idle >= limit {
+	if idle >= limit || a.screenLocked() {
 		a.Lock()
 	}
 }
 
 // State is what the window needs before anything is unlocked.
 type State struct {
-	Exists   bool        `json:"exists"`
-	Unlocked bool        `json:"unlocked"`
-	Platform string      `json:"platform"`
-	Version  string      `json:"version"`
-	Path     string      `json:"path"`
-	Prefs    vault.Prefs `json:"prefs"`
+	Profiles []profile.Profile `json:"profiles"`
+	Profile  string            `json:"profile"` // the ID of the chosen one
+	Unlocked bool              `json:"unlocked"`
+	Platform string            `json:"platform"`
+	Version  string            `json:"version"`
+	Path     string            `json:"path"`
+	Prefs    vault.Prefs       `json:"prefs"`
+	Envs     []vault.Env       `json:"envs"` // empty while locked
 }
 
 func (a *API) State() State {
-	return State{a.vault.Exists(), a.vault.Unlocked(), runtime.GOOS, version, a.vault.Path(), a.vault.Prefs()}
+	p := a.current.Load()
+	return State{a.profiles.List(), p.id, p.vault.Unlocked(), runtime.GOOS, version, p.vault.Path(), p.vault.Prefs(), p.vault.Envs()}
 }
 
-func (a *API) Create(password string) error {
+var errLockFirst = errors.New("lock the vault first")
+
+// ChooseProfile selects the profile to unlock.
+func (a *API) ChooseProfile(id string) error {
+	if a.vault().Unlocked() {
+		return errLockFirst
+	}
+	if !slices.ContainsFunc(a.profiles.List(), func(p profile.Profile) bool { return p.ID == id }) {
+		return errors.New("that profile no longer exists")
+	}
+	if a.current.Load().id != id {
+		a.choose(id)
+	}
+	return nil
+}
+
+// CreateProfile makes a profile with an empty vault and leaves it unlocked.
+func (a *API) CreateProfile(name, password string) error {
 	a.Touch()
-	return a.vault.Create(password)
+	if a.vault().Unlocked() {
+		return errLockFirst
+	}
+	id, v, err := a.profiles.Add(name, func(v *vault.Vault) error { return v.Create(password) })
+	if v == nil {
+		return err
+	}
+	p := &opened{id, v}
+	a.current.Swap(p).vault.Lock()
+	a.unlocked(p)
+	return err
+}
+
+func (a *API) RenameProfile(name string) error {
+	p := a.current.Load()
+	if !p.vault.Unlocked() {
+		return vault.ErrLocked
+	}
+	return a.profiles.Rename(p.id, name)
+}
+
+// DeleteProfile deletes the open profile, its vault and its daily backups.
+func (a *API) DeleteProfile(password string) error {
+	p := a.current.Load()
+	if err := p.vault.CheckPassword(password); err != nil {
+		return err
+	}
+	a.ssh.CloseAll()
+	err := a.profiles.Delete(p.id) // this also locks it
+	if err == nil {
+		a.choose(a.profiles.Last())
+	}
+	a.Lock()
+	return err
 }
 
 func (a *API) Unlock(password string) error {
 	a.Touch()
-	return a.vault.Unlock(password)
+	p := a.current.Load()
+	if err := p.vault.Unlock(password); err != nil {
+		return err
+	}
+	a.unlocked(p)
+	return nil
 }
 
 // Lock forgets the keys. Open terminals keep running but take no input until
 // the vault is unlocked again.
 func (a *API) Lock() {
-	a.vault.Lock()
+	a.vault().Lock()
 	a.mu.Lock()
 	for id, k := range a.picked {
 		clear(k.data)
@@ -122,13 +232,13 @@ func (a *API) Touch() {
 }
 
 func (a *API) ChangePassword(current, next string) error {
-	quick := a.vault.QuickEnabled()
-	if err := a.vault.ChangePassword(current, next); err != nil {
+	quick := a.vault().QuickEnabled()
+	if err := a.vault().ChangePassword(current, next); err != nil {
 		return err
 	}
 	if quick {
 		// If this fails, Touch ID is off and the new password still works.
-		_ = a.vault.RenewQuick(a.touch)
+		_ = a.vault().RenewQuick(a.touch)
 	}
 	return nil
 }
@@ -140,31 +250,42 @@ type TouchID struct {
 	Enabled   bool `json:"enabled"`
 }
 
-func (a *API) TouchID() TouchID { return TouchID{a.touch.Available(), a.vault.QuickEnabled()} }
+func (a *API) TouchID() TouchID { return TouchID{a.touch.Available(), a.vault().QuickEnabled()} }
 
-// UnlockTouchID returns false when the user cancels.
-func (a *API) UnlockTouchID() (bool, error) {
-	err := a.vault.UnlockQuick(a.touch)
+// UnlockTouchID shows the fingerprint sign at a place in the window and waits. It
+// returns false when the wait ended without an answer, and the page may start again.
+func (a *API) UnlockTouchID(at touchid.Spot) (bool, error) {
+	p := a.current.Load()
+	if p.vault.Unlocked() {
+		return true, nil
+	}
+	err := p.vault.UnlockQuick(a.touch.In(a.window(), at))
 	if errors.Is(err, touchid.ErrCancelled) {
-		return false, nil
+		return a.vault().Unlocked(), nil // it also ends when the password opened the vault
 	}
 	if errors.Is(err, vault.ErrQuickStale) {
-		_ = a.vault.DisableQuick() // so that the window offers to set it up again
+		_ = p.vault.DisableQuick() // so that the window offers to set it up again
 	}
 	a.Touch()
-	return err == nil, err
+	return err == nil && a.unlocked(p), err
 }
+
+// CancelTouchID stops waiting for a finger.
+func (a *API) CancelTouchID() { a.touch.Cancel() }
+
+// MoveTouchID follows the page when the window changes size.
+func (a *API) MoveTouchID(to touchid.Spot) { a.touch.Move(to) }
 
 // SetTouchID turns fingerprint unlock on or off. Turning it on asks for a
 // fingerprint, and returns false when the user cancels.
 func (a *API) SetTouchID(on bool) (bool, error) {
-	if !a.vault.Unlocked() {
+	if !a.vault().Unlocked() {
 		return false, vault.ErrLocked
 	}
 	if !on {
-		return true, a.vault.DisableQuick()
+		return true, a.vault().DisableQuick()
 	}
-	err := a.vault.EnableQuick(a.touch)
+	err := a.vault().EnableQuick(a.touch)
 	if errors.Is(err, touchid.ErrCancelled) {
 		return false, nil
 	}
@@ -172,7 +293,12 @@ func (a *API) SetTouchID(on bool) (bool, error) {
 	return err == nil, err
 }
 
-func (a *API) SetPrefs(p vault.Prefs) error { return a.vault.SetPrefs(p) }
+func (a *API) SetPrefs(p vault.Prefs) error { return a.vault().SetPrefs(p) }
+
+// SaveEnv adds an environment, or changes the one with that ID.
+func (a *API) SaveEnv(e vault.Env) (vault.Env, error) { return a.vault().SaveEnv(e) }
+
+func (a *API) DeleteEnv(id string) error { return a.vault().DeleteEnv(id) }
 
 // ItemView is an item without its secrets.
 type ItemView struct {
@@ -181,6 +307,7 @@ type ItemView struct {
 	Name           string    `json:"name"`
 	Project        string    `json:"project"`
 	Env            string    `json:"env"`
+	Tags           []string  `json:"tags"`
 	URL            string    `json:"url"`
 	Host           string    `json:"host"`
 	Port           int       `json:"port"`
@@ -193,12 +320,12 @@ type ItemView struct {
 }
 
 func view(i vault.Item) ItemView {
-	return ItemView{i.ID, i.Kind, i.Name, i.Project, i.Env, i.URL, i.Host, i.Port, i.Username,
+	return ItemView{i.ID, i.Kind, i.Name, i.Project, i.Env, append([]string{}, i.Tags...), i.URL, i.Host, i.Port, i.Username,
 		i.Has(vault.Password), i.Has(vault.PrivateKey), i.KeyType, i.KeyFingerprint, i.LastUsedAt}
 }
 
 func (a *API) List() ([]ItemView, error) {
-	items, err := a.vault.Items()
+	items, err := a.vault().Items()
 	out := make([]ItemView, 0, len(items))
 	for _, i := range items {
 		out = append(out, view(i))
@@ -209,32 +336,28 @@ func (a *API) List() ([]ItemView, error) {
 // ItemInput is a form. A nil secret stays as it was, and an empty one is
 // removed.
 type ItemInput struct {
-	ID         string  `json:"id"`
-	Kind       string  `json:"kind"`
-	Name       string  `json:"name"`
-	Project    string  `json:"project"`
-	Env        string  `json:"env"`
-	URL        string  `json:"url"`
-	Host       string  `json:"host"`
-	Port       int     `json:"port"`
-	Username   string  `json:"username"`
-	Password   *string `json:"password"`
-	Passphrase *string `json:"passphrase"`
-	KeyToken   string  `json:"keyToken"` // from PickKey
-	KeyText    string  `json:"keyText"`  // pasted
-	RemoveKey  bool    `json:"removeKey"`
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	Name       string   `json:"name"`
+	Project    string   `json:"project"`
+	Env        string   `json:"env"`
+	Tags       []string `json:"tags"`
+	URL        string   `json:"url"`
+	Host       string   `json:"host"`
+	Port       int      `json:"port"`
+	Username   string   `json:"username"`
+	Password   *string  `json:"password"`
+	Passphrase *string  `json:"passphrase"`
+	KeyToken   string   `json:"keyToken"` // from PickKey
+	KeyText    string   `json:"keyText"`  // pasted
+	RemoveKey  bool     `json:"removeKey"`
 }
 
 func (a *API) Save(in ItemInput) (ItemView, error) {
 	it := vault.Item{ID: in.ID, Kind: in.Kind, Name: strings.TrimSpace(in.Name),
-		Project: strings.TrimSpace(in.Project), Env: in.Env, Username: strings.TrimSpace(in.Username)}
+		Project: strings.TrimSpace(in.Project), Env: in.Env, Tags: in.Tags, Username: strings.TrimSpace(in.Username)}
 	if it.Name == "" {
 		return ItemView{}, errors.New("give it a name")
-	}
-	switch in.Env {
-	case "", "dev", "staging", "prod":
-	default:
-		return ItemView{}, errors.New("unknown environment")
 	}
 	secrets := map[string][]byte{}
 	set := func(field string, v *string) {
@@ -265,7 +388,7 @@ func (a *API) Save(in ItemInput) (ItemView, error) {
 	default:
 		return ItemView{}, errors.New("unknown kind of item")
 	}
-	saved, err := a.vault.Save(it, secrets)
+	saved, err := a.vault().Save(it, secrets)
 	for _, s := range secrets {
 		clear(s)
 	}
@@ -280,7 +403,7 @@ func (a *API) setKey(it *vault.Item, in ItemInput, secrets map[string][]byte) er
 	var old vault.Item
 	if in.ID != "" {
 		var err error
-		if old, err = a.vault.Item(in.ID); err != nil {
+		if old, err = a.vault().Item(in.ID); err != nil {
 			return err
 		}
 	}
@@ -318,7 +441,7 @@ func (a *API) setKey(it *vault.Item, in ItemInput, secrets map[string][]byte) er
 			return nil
 		}
 		var err error
-		if key, err = a.vault.Secret(in.ID, vault.PrivateKey); err != nil {
+		if key, err = a.vault().Secret(in.ID, vault.PrivateKey); err != nil {
 			return err
 		}
 		defer clear(key)
@@ -390,10 +513,10 @@ func cleanURL(s string) (string, error) {
 	return u.String(), nil
 }
 
-func (a *API) Delete(id string) error { return a.vault.Delete(id) }
+func (a *API) Delete(id string) error { return a.vault().Delete(id) }
 
 func (a *API) OpenURL(id string) error {
-	it, err := a.vault.Item(id)
+	it, err := a.vault().Item(id)
 	if err != nil {
 		return err
 	}
@@ -404,11 +527,11 @@ func (a *API) OpenURL(id string) error {
 	if err := a.app.Browser.OpenURL(u); err != nil {
 		return errors.New("could not open your browser")
 	}
-	return a.vault.MarkUsed(id)
+	return a.vault().MarkUsed(id)
 }
 
 func (a *API) Reveal(id string) (string, error) {
-	b, err := a.vault.Secret(id, vault.Password)
+	b, err := a.vault().Secret(id, vault.Password)
 	defer clear(b)
 	return string(b), err
 }
@@ -416,7 +539,7 @@ func (a *API) Reveal(id string) (string, error) {
 // CopyPassword puts the password on the clipboard without showing it to the
 // page, and clears it again after a while.
 func (a *API) CopyPassword(id string) error {
-	b, err := a.vault.Secret(id, vault.Password)
+	b, err := a.vault().Secret(id, vault.Password)
 	if err != nil {
 		return err
 	}
@@ -427,7 +550,7 @@ func (a *API) CopyPassword(id string) error {
 	if !a.app.Clipboard.SetText(string(b)) {
 		return errors.New("could not use the clipboard")
 	}
-	wait := time.Duration(a.vault.Prefs().ClipboardSeconds) * time.Second
+	wait := time.Duration(a.vault().Prefs().ClipboardSeconds) * time.Second
 	a.mu.Lock()
 	a.clipboard, a.clearAt = string(b), now().Add(wait)
 	a.mu.Unlock()
@@ -435,7 +558,7 @@ func (a *API) CopyPassword(id string) error {
 }
 
 func (a *API) CopyUsername(id string) error {
-	it, err := a.vault.Item(id)
+	it, err := a.vault().Item(id)
 	if err != nil {
 		return err
 	}
@@ -469,7 +592,7 @@ type PickedKey struct {
 }
 
 func (a *API) PickKey() (*PickedKey, error) {
-	if !a.vault.Unlocked() {
+	if !a.vault().Unlocked() {
 		return nil, vault.ErrLocked
 	}
 	d := a.app.Dialog.OpenFile().SetTitle("Choose a private key").ShowHiddenFiles(true).CanChooseFiles(true)
@@ -533,7 +656,8 @@ type ConnectResult struct {
 // Connect opens a terminal. accept is the fingerprint that the user has just
 // confirmed, or empty.
 func (a *API) Connect(ctx context.Context, id, accept string, cols, rows int) (ConnectResult, error) {
-	it, err := a.vault.Item(id)
+	v := a.vault()
+	it, err := v.Item(id)
 	if err != nil {
 		return ConnectResult{}, err
 	}
@@ -542,13 +666,13 @@ func (a *API) Connect(ctx context.Context, id, accept string, cols, rows int) (C
 	}
 	t := sshx.Target{Host: it.Host, Port: it.Port, User: it.Username, Accept: accept, Cols: cols, Rows: rows}
 	for field, dst := range map[string]*[]byte{vault.PrivateKey: &t.Key, vault.Passphrase: &t.Passphrase, vault.Password: &t.Secret} {
-		if *dst, err = a.vault.Secret(id, field); err != nil {
+		if *dst, err = v.Secret(id, field); err != nil {
 			return ConnectResult{}, err
 		}
 		defer clear(*dst)
 	}
 	addr := t.Addr()
-	known, isKnown, err := a.vault.HostKey(addr)
+	known, isKnown, err := v.HostKey(addr)
 	if err != nil {
 		return ConnectResult{}, err
 	}
@@ -566,31 +690,35 @@ func (a *API) Connect(ctx context.Context, id, accept string, cols, rows int) (C
 	if err != nil {
 		return ConnectResult{}, err
 	}
+	if a.vault() != v {
+		a.ssh.Close(session) // the user went to another profile
+		return ConnectResult{}, vault.ErrLocked
+	}
 	if !isKnown {
-		err = a.vault.SetHostKey(addr, vault.HostKey{Type: key.Type(), Key: key.Marshal(), Fingerprint: accept})
+		err = v.SetHostKey(addr, vault.HostKey{Type: key.Type(), Key: key.Marshal(), Fingerprint: accept})
 		if err != nil {
 			a.ssh.Close(session)
 			return ConnectResult{}, fmt.Errorf("could not save the server's identity: %w", err)
 		}
 	}
-	_ = a.vault.MarkUsed(id) // only for sorting
+	_ = v.MarkUsed(id) // only for sorting
 	return ConnectResult{Session: session, Address: addr}, nil
 }
 
 // ForgetHost removes a saved server identity, so the next connection asks.
 func (a *API) ForgetHost(id string) error {
-	it, err := a.vault.Item(id)
+	it, err := a.vault().Item(id)
 	if err != nil {
 		return err
 	}
-	return a.vault.ForgetHostKey(net.JoinHostPort(it.Host, strconv.Itoa(it.Port)))
+	return a.vault().ForgetHostKey(net.JoinHostPort(it.Host, strconv.Itoa(it.Port)))
 }
 
 // Poll returns terminal output as it arrives.
 func (a *API) Poll(ctx context.Context) []sshx.Chunk { return a.ssh.Poll(ctx) }
 
 func (a *API) Send(session string, data []byte) error {
-	if !a.vault.Unlocked() {
+	if !a.vault().Unlocked() {
 		return vault.ErrLocked
 	}
 	a.Touch()
@@ -604,7 +732,8 @@ func (a *API) CloseSession(session string) { a.ssh.Close(session) }
 // ExportBackup saves an encrypted copy where the user chooses, and returns the
 // path, or nothing when the user cancels.
 func (a *API) ExportBackup() (string, error) {
-	if !a.vault.Unlocked() {
+	v := a.vault()
+	if !v.Unlocked() {
 		return "", vault.ErrLocked
 	}
 	path, err := a.app.Dialog.SaveFile().CanCreateDirectories(true).
@@ -612,18 +741,35 @@ func (a *API) ExportBackup() (string, error) {
 	if err != nil || path == "" {
 		return "", nil
 	}
-	return path, a.vault.Export(path)
+	return path, v.Export(path)
 }
 
-// RestoreBackup works only while locked. The replaced vault is kept beside the
-// new one.
-func (a *API) RestoreBackup() (bool, error) {
-	if a.vault.Unlocked() {
-		return false, errors.New("lock the vault first")
+// RestoreBackup works only while locked. With a name it makes a new profile from
+// the backup. Without one it replaces the vault of the chosen profile, and keeps
+// the replaced file beside it.
+func (a *API) RestoreBackup(name string) (bool, error) {
+	p := a.current.Load()
+	if p.vault.Unlocked() {
+		return false, errLockFirst
 	}
 	path, err := a.app.Dialog.OpenFile().SetTitle("Choose an OpsLocker backup").CanChooseFiles(true).PromptForSingleSelection()
 	if err != nil || path == "" {
 		return false, nil
 	}
-	return true, a.vault.Restore(path)
+	return true, a.restore(p, name, path)
+}
+
+func (a *API) restore(p *opened, name, path string) error {
+	if name != "" || p.id == "" {
+		id, v, err := a.profiles.Add(name, func(v *vault.Vault) error { return v.Restore(path) })
+		if v != nil {
+			a.choose(id)
+		}
+		return err
+	}
+	if err := p.vault.Restore(path); err != nil {
+		return err
+	}
+	a.touch.Cancel() // it was waiting to open the vault that is now replaced
+	return nil
 }

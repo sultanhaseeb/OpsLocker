@@ -1,5 +1,4 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { envLabel, type Env } from "./api";
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -60,11 +59,6 @@ export function Choice<T extends string>({ label, value, options, onChange, wide
 
 export const Problem = ({ children }: { children: ReactNode }) =>
   children ? <p role="alert" className="selectable font-medium text-danger">{children}</p> : null;
-
-const chip: Record<Env, string> = { "": "", dev: "bg-dev-bg text-dev", staging: "bg-staging-bg text-staging", prod: "bg-prod-bg text-prod" };
-
-export const EnvChip = ({ env }: { env: Env }) =>
-  env ? <span className={`inline-block rounded-[5px] px-2 py-[2px] text-[13px] font-medium ${chip[env]}`}>{envLabel(env)}</span> : null;
 
 export const Logo = ({ size }: { size: number }) => (
   <svg aria-hidden="true" width={size} height={size} viewBox="0 0 26 26" className="shrink-0">

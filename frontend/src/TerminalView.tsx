@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "react";
 import { address } from "./api";
 import type { Session } from "./sessions";
-import { EnvChip } from "./ui";
+import { EnvChip, useEnv } from "./envs";
 
 export function TerminalView({ session: s, visible, mac, onClose, onReconnect, onAnother }: {
   session: Session; visible: boolean; mac: boolean; onClose: () => void; onReconnect: () => void; onAnother: () => void;
 }) {
+  const env = useEnv(s.item.env);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,9 +32,10 @@ export function TerminalView({ session: s, visible, mac, onClose, onReconnect, o
 
   return (
     <section className={`absolute inset-0 flex flex-col bg-screen ${visible ? "" : "invisible"}`} aria-hidden={!visible} aria-label={`Terminal for ${s.item.name}`}>
-      <header className={`${mac ? "drag" : ""} flex shrink-0 items-center gap-3 border-b-2 bg-surface px-5 py-3 ${s.item.env === "prod" ? "border-[#c93a2e]" : "border-line"}`}>
+      <header className={`${mac ? "drag" : ""} flex shrink-0 items-center gap-3 border-b-2 bg-surface px-5 py-3 ${env?.color === "red" ? "border-[#c93a2e]" : "border-line"}`}>
         <h2 className="truncate text-[16px] font-semibold leading-6">{s.item.name}</h2>
-        <EnvChip env={s.item.env} />
+        <EnvChip id={s.item.env} />
+        {s.item.tags.length > 0 && <span className="max-w-[30%] shrink-0 truncate text-soft" title={s.item.tags.join(", ")}>{s.item.tags.join(", ")}</span>}
         <span className="selectable min-w-0 flex-1 truncate font-mono text-[13px] text-mid">{address(s.item)}</span>
         {!s.ended && <button className="btn btn-quiet" onClick={onAnother}>New terminal</button>}
         <button className="btn" onClick={onClose}>{s.ended ? "Close" : "Disconnect"}</button>

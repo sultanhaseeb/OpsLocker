@@ -1,19 +1,28 @@
 import { Call, Events } from "@wailsio/runtime";
 
 export type Kind = "server" | "login";
-export type Env = "" | "dev" | "staging" | "prod";
+export type Color = "red" | "amber" | "green" | "blue" | "purple" | "grey";
+
+export interface Env { id: string; name: string; color: Color }
+
+export interface Profile { id: string; name: string }
 
 export interface Prefs { autoLockMinutes: number; clipboardSeconds: number }
+
+/** A place in the window, in points from its top left. */
+export interface Spot { x: number; y: number }
 
 export interface TouchID { available: boolean; enabled: boolean }
 
 export interface AppState {
-  exists: boolean;
+  profiles: Profile[];
+  profile: string; // the ID of the chosen one, or empty without any
   unlocked: boolean;
   platform: string;
   version: string;
   path: string;
   prefs: Prefs;
+  envs: Env[];
 }
 
 export interface Item {
@@ -21,7 +30,8 @@ export interface Item {
   kind: Kind;
   name: string;
   project: string;
-  env: Env;
+  env: string; // the ID of an Env, or empty
+  tags: string[];
   url: string;
   host: string;
   port: number;
@@ -38,7 +48,8 @@ export interface ItemInput {
   kind: Kind;
   name: string;
   project: string;
-  env: Env;
+  env: string; // the ID of an Env, or empty
+  tags: string[];
   url: string;
   host: string;
   port: number;
@@ -79,10 +90,17 @@ function readable(e: unknown): string {
 
 export const api = {
   state: () => call<AppState>("State"),
-  create: (password: string) => call<void>("Create", password),
+  createProfile: (name: string, password: string) => call<void>("CreateProfile", name, password),
+  chooseProfile: (id: string) => call<void>("ChooseProfile", id),
+  renameProfile: (name: string) => call<void>("RenameProfile", name),
+  deleteProfile: (password: string) => call<void>("DeleteProfile", password),
+  saveEnv: (env: Env) => call<Env>("SaveEnv", env),
+  deleteEnv: (id: string) => call<void>("DeleteEnv", id),
   unlock: (password: string) => call<void>("Unlock", password),
   touchID: () => call<TouchID>("TouchID"),
-  unlockTouchID: () => call<boolean>("UnlockTouchID"),
+  unlockTouchID: (at: Spot) => call<boolean>("UnlockTouchID", at),
+  moveTouchID: (to: Spot) => call<void>("MoveTouchID", to),
+  cancelTouchID: () => call<void>("CancelTouchID"),
   setTouchID: (on: boolean) => call<boolean>("SetTouchID", on),
   lock: () => call<void>("Lock"),
   touch: () => call<void>("Touch"),
@@ -104,19 +122,12 @@ export const api = {
   changePassword: (current: string, next: string) => call<void>("ChangePassword", current, next),
   setPrefs: (p: Prefs) => call<void>("SetPrefs", p),
   exportBackup: () => call<string>("ExportBackup"),
-  restoreBackup: () => call<boolean>("RestoreBackup"),
+  /** With a name, the backup becomes a new profile. */
+  restoreBackup: (name: string) => call<boolean>("RestoreBackup", name),
   onLocked: (fn: () => void) => Events.On("locked", fn),
 };
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-export const envs: { value: Env; label: string }[] = [
-  { value: "dev", label: "Dev" },
-  { value: "staging", label: "Staging" },
-  { value: "prod", label: "Prod" },
-];
-
-export const envLabel = (e: Env) => envs.find((x) => x.value === e)?.label ?? "";
 
 export const address = (i: Pick<Item, "username" | "host" | "port">) =>
   `${i.username}@${i.host}${i.port === 22 ? "" : `:${i.port}`}`;

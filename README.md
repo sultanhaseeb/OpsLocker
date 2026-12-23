@@ -12,8 +12,12 @@ connect with one click. There is no account, no server and no cloud.
   Connect to open an SSH terminal inside the app.
 - **Logins:** save the web address, username and password. Click to open the
   site, or copy the password.
-- **Projects and environments:** group by project. Dev, staging and prod
-  each have a label, and a prod terminal has a red line.
+- **Projects and environments:** group by project, and label items with your own
+  environments. You start with Prod. A terminal in a red environment has a red line.
+- **Tags:** add as many as you like, such as a region or a tool, and filter by them
+  together with the project and environment.
+- **Profiles:** keep work and personal apart. Each profile has its own vault,
+  master password and environments.
 
 ## Install
 
@@ -66,17 +70,20 @@ make mac    # or: make linux, make windows
   including names and addresses.
 - Passwords and private keys are encrypted a second time inside the vault, and
   opened only when you use them.
-- On a Mac, you can unlock with Touch ID. The Secure Enclave chip holds a key that
-  works only after a fingerprint match, and that key unwraps the vault. The master
+- On a Mac, you can unlock with Touch ID, without a click. The Secure Enclave chip
+  holds a key that works only after a fingerprint match, and that key unwraps the vault. The master
   password is not stored. If a fingerprint is added or removed, you need the
   password again.
 - Saved private keys are never written to disk as plain text. SSH runs inside
   the app.
-- The vault locks when you are idle, when the screen locks and when the laptop
-  sleeps. Copied passwords are cleared from the clipboard.
+- The vault locks when you are idle, when the laptop sleeps and, on a Mac, when
+  the screen locks. Copied passwords are cleared from the clipboard.
 - You confirm each server's fingerprint once. If it changes, OpsLocker stops
   before it sends your login.
 - The window is blocked from loading anything from the internet.
+
+- One profile's password does not open another. Unlocking a different profile closes
+  the terminals of the one before.
 
 **What this protects you from:** a stolen or lost laptop, a leaked backup, and
 someone who uses your laptop while the vault is locked.
@@ -89,6 +96,7 @@ important servers, use short-lived credentials or a hardware key as well.
 **Know this too**
 
 - Nobody can recover a forgotten master password.
+- Profile names are not encrypted, because the lock screen shows them.
 - After you import a PEM file, the original is still on your disk. Test the
   connection, then delete it.
 - Open terminals keep running while the vault is locked. They are hidden and take
@@ -103,13 +111,15 @@ This code has not had an independent security review. To report a problem, see
 | Path | What it is |
 | --- | --- |
 | `internal/vault` | Encryption and the vault file |
+| `internal/profile` | Several vaults side by side |
 | `internal/sshx` | SSH connections and terminals |
 | `internal/touchid` | Fingerprint unlock on a Mac |
 | `api.go` | Everything the window can ask for |
 | `frontend/src` | The interface (React and TypeScript) |
 
-The vault is `OpsLocker/vault.oplk` in your user config folder. On a Mac that is
-`~/Library/Application Support/OpsLocker`. Settings shows the exact path.
+The first profile's vault is `OpsLocker/vault.oplk` in your user config folder. On a
+Mac that is `~/Library/Application Support/OpsLocker`. Other profiles have a folder
+each in `OpsLocker/profiles`. Settings shows the exact path.
 
 ## Contribute
 
