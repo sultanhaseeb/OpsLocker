@@ -6,6 +6,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,29 +118,60 @@ func wrapQuick(chip Chip, dataKey []byte) (*quick, []byte, error) {
 	return q, secret, err
 }
 
-// UnlockQuick asks for a fingerprint and opens the vault.
-func (v *Vault) UnlockQuick(chip Chip) error {
+// quickDataKey asks for a fingerprint and unwraps the data key.
+func (v *Vault) quickDataKey(chip Chip) ([]byte, error) {
 	raw, err := os.ReadFile(v.quickPath())
 	if err != nil {
-		return ErrQuickStale
+		return nil, ErrQuickStale
 	}
 	var q quick
 	if json.Unmarshal(raw, &q) != nil || q.Format != quickFormat || q.Version != 1 {
-		return ErrQuickStale
+		return nil, ErrQuickStale
 	}
 	secret, err := chip.Agree(q.Handle, q.Peer) // waits for the user, so hold no lock
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer wipe(secret)
 	kek, err := quickKey(secret, q.Public, q.Peer)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer wipe(kek)
 	dataKey, err := q.Key.open(kek, []byte(quickFormat))
 	if err != nil {
+		return nil, ErrQuickStale
+	}
+	return dataKey, nil
+}
+
+// CheckQuick asks for a fingerprint while the vault is open. The file beside the
+// vault is not trusted: only one that holds this vault's own key counts.
+func (v *Vault) CheckQuick(chip Chip) error {
+	if !v.Unlocked() {
+		return ErrLocked
+	}
+	dataKey, err := v.quickDataKey(chip)
+	if err != nil {
+		return err
+	}
+	defer wipe(dataKey)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.body == nil {
+		return ErrLocked
+	}
+	if subtle.ConstantTimeCompare(dataKey, v.dataKey) != 1 {
 		return ErrQuickStale
+	}
+	return nil
+}
+
+// UnlockQuick asks for a fingerprint and opens the vault.
+func (v *Vault) UnlockQuick(chip Chip) error {
+	dataKey, err := v.quickDataKey(chip)
+	if err != nil {
+		return err
 	}
 
 	v.mu.Lock()

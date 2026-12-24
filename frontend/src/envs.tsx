@@ -58,7 +58,7 @@ export function NewEnv({ onAdded, focus }: { onAdded: (e: Env) => void | Promise
     setBusy(true);
     setProblem("");
     try {
-      const saved = await api.saveEnv({ id: "", ...e });
+      const saved = await api.saveEnv({ id: "", ask: e.color === "red", ...e });
       setName("");
       await onAdded(saved);
     } catch (err) {

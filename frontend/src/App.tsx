@@ -1,6 +1,7 @@
 import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, message, type AppState, type ConnectResult, type Env, type Item, type Kind, type Task } from "./api";
+import { api, message, secretOf, type AppState, type ConnectResult, type Env, type Item, type Kind, type Task } from "./api";
+import { Confirm } from "./confirm";
 import { Envs } from "./envs";
 import { HostQuestion } from "./HostQuestion";
 import { ItemForm } from "./ItemForm";
@@ -47,7 +48,7 @@ export function App() {
     setState(s);
   }, []);
 
-  const say = useCallback((text: string, more?: { bad?: boolean; stay?: boolean }) => setNote({ text, ...more }), []);
+  const say = useCallback((text: string, more?: { bad?: boolean; stay?: boolean }) => { if (text) setNote({ text, ...more }); }, []);
   const attempt = useCallback(async (fn: () => Promise<void>) => {
     try { await fn(); } catch (e) { say(message(e), { bad: true }); }
   }, [say]);
@@ -123,7 +124,7 @@ export function App() {
     setQuestion(null);
     setConnecting((c) => [...c, item.id]);
     try {
-      const r = await api.connect(item.id, accept, 110, 32);
+      const r = await api.connect(item, accept, 110, 32);
       if (r.question) return setQuestion({ item, q: r });
       addSession(r.session, state!.profile, item);
       setView(r.session);
@@ -137,12 +138,13 @@ export function App() {
   const live = (item: Item) => sessions.find((s) => s.item.id === item.id && !s.ended);
   const go = (item: Item) => {
     if (item.kind === "login") return attempt(() => api.openURL(item.id));
+    if (item.kind === "variable") return copy(item);
     const s = live(item);
     return s ? setView(s.id) : connect(item);
   };
   const copy = (item: Item) => attempt(async () => {
-    await api.copyPassword(item.id);
-    say(`Password copied. The clipboard clears in ${state!.prefs.clipboardSeconds} seconds.`);
+    await api.copyPassword(item);
+    say(`${secretOf(item) === "value" ? "Value" : "Password"} copied. The clipboard clears in ${state!.prefs.clipboardSeconds} seconds.`);
   });
   const close = (id: string) => { removeSession(id); if (view === id) setView(""); };
   const pick = (p: string, k: Kind | "any") => { setProject(p); setKind(k); setView(""); };
@@ -167,7 +169,7 @@ export function App() {
           </div>
           <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 pb-4">
             <div className="space-y-[2px]">
-              {([["any", "All items"], ["server", "Servers"], ["login", "Logins"]] as const).map(([k, label]) => (
+              {([["any", "All items"], ["server", "Servers"], ["login", "Logins"], ["variable", "Variables"]] as const).map(([k, label]) => (
                 <button key={k} aria-current={all && kind === k ? "page" : undefined} className={nav(all && kind === k)} onClick={() => pick(EVERYTHING, k)}>
                   <span className="flex-1">{label}</span>
                   <span className="font-normal tabular-nums text-soft">{k === "any" ? items.length : items.filter((i) => i.kind === k).length}</span>
@@ -219,7 +221,7 @@ export function App() {
               <div className="relative min-w-0 flex-1">
                 <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-soft" />
                 <input ref={search} autoFocus className="field !pl-9 !pr-16 max-[960px]:!pr-3" aria-label="Search" value={query} spellCheck={false}
-                  placeholder="Search servers and logins" onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search this profile" onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter" && query && found[0]) go(found[0]); if (e.key === "Escape") setQuery(""); }} />
                 <span aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-soft max-[960px]:hidden">{mac ? "⌘K" : "Ctrl+K"}</span>
               </div>
@@ -247,7 +249,7 @@ export function App() {
               {items.length === 0 ? (
                 <div className="mx-auto mt-[14vh] max-w-[380px]">
                   <h1 className="text-[20px] font-semibold leading-7">Add your first server</h1>
-                  <p className="mb-5 mt-1 text-soft">Save its address with a PEM key or password, then connect with one click. You can also save website logins.</p>
+                  <p className="mb-5 mt-1 text-soft">Save its address with a PEM key or password, then connect with one click. You can also save website logins and variables.</p>
                   <button className="btn btn-main" onClick={() => setForm({ item: null })}>Add item</button>
                 </div>
               ) : found.length === 0 ? (
@@ -298,7 +300,7 @@ export function App() {
           if (mac) void api.askNotifications().catch(() => {}); // macOS shows its question only the first time
         }} />}
         {form && (
-          <ItemForm key={form.item?.id ?? "new"} item={form.item} projects={projects.filter(Boolean)} known={known} onEnvs={refresh} project={chosen === EVERYTHING ? "" : chosen}
+          <ItemForm key={form.item?.id ?? "new"} item={form.item} start={kind === "any" ? "server" : kind} projects={projects.filter(Boolean)} known={known} onEnvs={refresh} project={chosen === EVERYTHING ? "" : chosen}
             onClose={() => setForm(null)}
             onDeleted={() => { setForm(null); void refresh(); say("Deleted."); }}
             onSaved={(i, keyPath) => {
@@ -315,6 +317,7 @@ export function App() {
             onTrust={() => connect(question.item, question.q.fingerprint)}
             onForget={() => attempt(async () => { await api.forgetHost(question.item.id); await connect(question.item); })} />
         )}
+        <Confirm />
       </div>
     </Envs.Provider>
   );

@@ -1,20 +1,25 @@
-import { Copy, Globe, Pencil, Server } from "lucide-react";
-import { address, type Item } from "./api";
+import { Braces, Copy, Globe, Pencil, Server } from "lucide-react";
+import { address, type Item, type Kind } from "./api";
 import { EnvChip, useEnv } from "./envs";
+
+const kinds: Record<Kind, [typeof Server, string]> = {
+  server: [Server, "Server"], login: [Globe, "Login"], variable: [Braces, "Variable"],
+};
 
 export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
   item: Item; first: boolean; busy: boolean; live: boolean; onGo: () => void; onCopy: () => void; onEdit: () => void;
 }) {
   const env = useEnv(item.env);
   const server = item.kind === "server";
-  const verb = !server ? "Open" : live ? "Show" : busy ? "Connecting…" : "Connect";
-  const Icon = server ? Server : Globe;
+  const keeps = item.kind === "variable"; // nothing to open, so copying is the main thing
+  const verb = keeps ? "Copy value" : !server ? "Open" : live ? "Show" : busy ? "Connecting…" : "Connect";
+  const [Icon, label] = kinds[item.kind] ?? [Braces, "Item"]; // a newer version may have made it
   const cell = `h-14 border-line px-2 first:pl-4 last:pr-4 [tr:not(:last-child)>&]:border-b ${first ? "bg-hover" : "group-hover:bg-hover"}`;
   return (
     <tr className="group">
       <th scope="row" className={`${cell} text-left font-medium`}>
         <span className="flex items-center gap-3">
-          <Icon size={17} strokeWidth={1.6} className="shrink-0 text-soft" aria-label={server ? "Server" : "Login"} />
+          <Icon size={17} strokeWidth={1.6} className="shrink-0 text-soft" aria-label={label} />
           <span className="min-w-0">
             <span className="block truncate" title={item.name}>{item.name}</span>
             {item.tags.length > 0 && <span className="block truncate text-[13px] font-normal leading-[18px] text-soft" title={item.tags.join(", ")}>{item.tags.join(", ")}</span>}
@@ -23,7 +28,7 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
       </th>
       <td className={`${cell} max-[960px]:hidden`}>
         <span className="selectable block truncate font-mono text-[13px] text-mid">
-          {server ? address(item) : item.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+          {keeps ? <span aria-label="Hidden value" className="text-soft">••••••••</span> : server ? address(item) : item.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}
         </span>
       </td>
       <td className={cell}><EnvChip id={item.env} /></td>
@@ -35,7 +40,7 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
             </span>
           )}
           {first && !live && <span className="mr-2 text-soft max-[960px]:hidden">Press Enter</span>}
-          {item.hasPassword && !live && !first && (
+          {item.hasPassword && !keeps && !live && !first && (
             <button type="button" className="btn btn-quiet max-[960px]:!px-[9px]" title="Copy password" aria-label={`Copy password for ${[item.name, ...item.tags].join(", ")}`} onClick={onCopy}>
               <span className="max-[960px]:hidden">Copy password</span><Copy size={15} strokeWidth={1.7} className="min-[961px]:hidden" />
             </button>

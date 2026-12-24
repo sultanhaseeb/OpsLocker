@@ -1,14 +1,17 @@
-import { useState, type FormEvent } from "react";
+import { useState, type CSSProperties, type FormEvent } from "react";
 import { api, message, type Item, type ItemInput, type Kind, type PickedKey } from "./api";
 import { EnvChoice } from "./envs";
 import { TagInput, withText } from "./tags";
 import { Choice, Dialog, Field, Footer, Problem } from "./ui";
 
-export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSaved, onDeleted }: {
-  item: Item | null; project: string; projects: string[]; known: string[]; onEnvs: () => Promise<void>;
+const examples: Record<Kind, string> = { server: "api-bastion", login: "Grafana", variable: "API_KEY" };
+const nouns: Record<Kind, string> = { server: "server", login: "login", variable: "variable" };
+
+export function ItemForm({ item, start, project, projects, known, onEnvs, onClose, onSaved, onDeleted }: {
+  item: Item | null; start: Kind; project: string; projects: string[]; known: string[]; onEnvs: () => Promise<void>;
   onClose: () => void; onSaved: (i: Item, keyPath: string) => void; onDeleted: () => void;
 }) {
-  const [kind, setKind] = useState<Kind>(item?.kind ?? "server");
+  const [kind, setKind] = useState<Kind>(item?.kind ?? start);
   const [f, setF] = useState({
     name: item?.name ?? "", project: item?.project ?? project, env: item?.env ?? "", url: item?.url ?? "",
     host: item?.host ?? "", port: String(item?.port || 22), username: item?.username ?? "",
@@ -68,7 +71,7 @@ export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSa
 
   const show = () => attempt(async () => {
     if (shown) return setShown(false);
-    if (savedPassword) setPassword(await api.reveal(item!.id));
+    if (savedPassword) setPassword(await api.reveal(item!));
     setShown(true);
   });
 
@@ -78,11 +81,11 @@ export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSa
         <div className="space-y-[18px] px-6 pb-6 pt-4">
           {!item && (
             <Choice wide label="Type" value={kind} onChange={setKind}
-              options={[{ value: "server", label: "Server" }, { value: "login", label: "Website login" }]} />
+              options={[{ value: "server", label: "Server" }, { value: "login", label: "Website login" }, { value: "variable", label: "Variable" }]} />
           )}
           <div className="grid grid-cols-2 gap-4">
-            <Field label="Name">
-              <input className="field" data-focus value={f.name} onChange={set("name")} placeholder={kind === "server" ? "api-bastion" : "Grafana"} />
+            <Field label={kind === "variable" ? "Variable name" : "Name"}>
+              <input className={`field ${kind === "variable" ? "font-mono !text-[13px]" : ""}`} data-focus spellCheck={false} autoCapitalize="off" autoCorrect="off" value={f.name} onChange={set("name")} placeholder={examples[kind]} />
             </Field>
             <Field label="Project">
               <input className="field" list="projects" value={f.project} onChange={set("project")} />
@@ -92,7 +95,7 @@ export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSa
           <EnvChoice value={f.env} onChange={(env) => setF((x) => ({ ...x, env }))} onAdded={onEnvs} />
           <TagInput tags={tags} text={tagText} known={known} onChange={(t, text) => { setTags(t); setTagText(text); }} />
 
-          {kind === "login" ? (
+          {kind === "variable" ? null : kind === "login" ? (
             <div className="grid grid-cols-[3fr_2fr] gap-4">
               <Field label="Web address">
                 <input className="field font-mono !text-[13px]" value={f.url} onChange={set("url")} placeholder="grafana.example.com" />
@@ -146,12 +149,17 @@ export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSa
             </>
           )}
 
-          <Field label={kind === "server" ? <>Password <span className="font-normal text-soft">(optional)</span></> : "Password"}>
-            <div className="flex gap-2">
-              <input className="field" type={shown ? "text" : "password"} autoComplete="off" value={password ?? ""}
-                placeholder={savedPassword ? "Saved. Type to replace it." : ""} onChange={(e) => setPassword(e.target.value)} />
+          <Field label={kind === "server" ? <>Password <span className="font-normal text-soft">(optional)</span></> : kind === "variable" ? "Value" : "Password"}>
+            <div className="flex items-start gap-2">
+              {kind === "variable" ? (
+                // An input would drop the line breaks of a value such as a certificate.
+                <textarea className="field !h-[84px] resize-none !py-2 font-mono !text-[13px]" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  style={shown || !password ? undefined : { WebkitTextSecurity: "disc" } as CSSProperties} value={password ?? ""}
+                  placeholder={savedPassword ? "Saved. Type to replace it." : ""} onChange={(e) => setPassword(e.target.value)} />
+              ) : <input className="field" type={shown ? "text" : "password"} autoComplete="off" value={password ?? ""}
+                placeholder={savedPassword ? "Saved. Type to replace it." : ""} onChange={(e) => setPassword(e.target.value)} />}
               {(savedPassword || password) && <button type="button" className="btn !h-[38px]" onClick={show}>{shown ? "Hide" : "Show"}</button>}
-              {savedPassword && <button type="button" className="btn !h-[38px]" onClick={() => setPassword("")}>Remove</button>}
+              {savedPassword && kind !== "variable" && <button type="button" className="btn !h-[38px]" onClick={() => setPassword("")}>Remove</button>}
             </div>
           </Field>
           <Problem>{problem}</Problem>
@@ -170,7 +178,7 @@ export function ItemForm({ item, project, projects, known, onEnvs, onClose, onSa
               {item && <button type="button" className="btn btn-quiet !h-[38px] !text-danger" onClick={() => setAsking(true)}>Delete</button>}
               <span className="flex-1" />
               <button type="button" className="btn !h-[38px]" onClick={onClose}>Cancel</button>
-              <button className="btn btn-main" disabled={busy}>{item ? "Save changes" : kind === "server" ? "Save server" : "Save login"}</button>
+              <button className="btn btn-main" disabled={busy}>{item ? "Save changes" : `Save ${nouns[kind]}`}</button>
             </>
           )}
         </Footer>

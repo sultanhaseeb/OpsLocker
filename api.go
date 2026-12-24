@@ -42,6 +42,7 @@ type API struct {
 	mu        sync.Mutex
 	touched   time.Time
 	picked    map[string]pickedKey // keys chosen from disk, not saved yet
+	confirmed map[string]time.Time // what the user has confirmed, and until when
 	clipboard string               // what we put there and still have to clear
 	clearAt   time.Time
 	terminals string // the profile that the open terminals belong to
@@ -61,7 +62,7 @@ func (a *API) vault() *vault.Vault { return a.current.Load().vault }
 type pickedKey struct{ data []byte }
 
 func NewAPI(dir string) *API {
-	a := &API{profiles: profile.Store{Dir: dir}, touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{}, reminders: newReminders(),
+	a := &API{profiles: profile.Store{Dir: dir}, touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{}, confirmed: map[string]time.Time{}, reminders: newReminders(),
 		screenLocked: screenLocked, window: func() unsafe.Pointer { return nil }}
 	a.choose(a.profiles.Last())
 	return a
@@ -70,6 +71,7 @@ func NewAPI(dir string) *API {
 // choose changes the profile and leaves the one before it locked.
 func (a *API) choose(id string) {
 	old := a.current.Swap(&opened{id, a.profiles.Vault(id)})
+	a.forgetConfirmed()
 	a.touch.Cancel()
 	if old != nil {
 		old.vault.Lock()
@@ -93,6 +95,9 @@ func (a *API) unlocked(p *opened) bool {
 		a.ssh.CloseAll()
 	}
 	_ = a.profiles.Opened(p.id) // only to choose it next time
+	if p.vault.QuickEnabled() {
+		_ = p.vault.StartConfirm() // for those who had Touch ID before this existed
+	}
 	a.loadTasks(p, "", true)
 	return true
 }
@@ -227,6 +232,8 @@ func (a *API) Lock() {
 	p := a.current.Load()
 	a.hideTasks(p)
 	p.vault.Lock()
+	a.forgetConfirmed()
+	a.touch.Cancel()
 	a.mu.Lock()
 	for id, k := range a.picked {
 		clear(k.data)
@@ -305,15 +312,42 @@ func (a *API) SetTouchID(on bool) (bool, error) {
 		return false, nil
 	}
 	a.Touch()
+	if err == nil {
+		_ = a.vault().StartConfirm()
+	}
 	return err == nil, err
 }
 
-func (a *API) SetPrefs(p vault.Prefs) error { return a.vault().SetPrefs(p) }
+func (a *API) SetPrefs(p vault.Prefs) error {
+	v := a.vault()
+	if p.Confirm != vault.ConfirmOn {
+		if err := a.confirm(v, toSettings); err != nil {
+			return err
+		}
+	}
+	return v.SetPrefs(p)
+}
 
 // SaveEnv adds an environment, or changes the one with that ID.
-func (a *API) SaveEnv(e vault.Env) (vault.Env, error) { return a.vault().SaveEnv(e) }
+func (a *API) SaveEnv(e vault.Env) (vault.Env, error) {
+	v := a.vault()
+	if asks(v, e.ID) && !e.Ask {
+		if err := a.confirm(v, toSettings); err != nil {
+			return vault.Env{}, err
+		}
+	}
+	return v.SaveEnv(e)
+}
 
-func (a *API) DeleteEnv(id string) error { return a.vault().DeleteEnv(id) }
+func (a *API) DeleteEnv(id string) error {
+	v := a.vault()
+	if asks(v, id) {
+		if err := a.confirm(v, toSettings); err != nil {
+			return err
+		}
+	}
+	return v.DeleteEnv(id)
+}
 
 // ItemView is an item without its secrets.
 type ItemView struct {
@@ -400,10 +434,19 @@ func (a *API) Save(in ItemInput) (ItemView, error) {
 		if err := a.setKey(&it, in, secrets); err != nil {
 			return ItemView{}, err
 		}
+	case "variable": // its value is the password
+		it.Username = ""
+		if err := a.needValue(in); err != nil {
+			return ItemView{}, err
+		}
 	default:
 		return ItemView{}, errors.New("unknown kind of item")
 	}
-	saved, err := a.vault().Save(it, secrets)
+	v := a.vault()
+	if err := a.confirmChange(v, it); err != nil {
+		return ItemView{}, err
+	}
+	saved, err := v.Save(it, secrets)
 	for _, s := range secrets {
 		clear(s)
 	}
@@ -512,6 +555,19 @@ func setHost(it *vault.Item, host string, port int) error {
 	return nil
 }
 
+func (a *API) needValue(in ItemInput) error {
+	if in.Password == nil && in.ID != "" {
+		old, err := a.vault().Item(in.ID)
+		if err != nil || old.Has(vault.Password) {
+			return err
+		}
+	}
+	if in.Password == nil || *in.Password == "" {
+		return errors.New("add the value")
+	}
+	return nil
+}
+
 func cleanURL(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -546,7 +602,11 @@ func (a *API) OpenURL(id string) error {
 }
 
 func (a *API) Reveal(id string) (string, error) {
-	b, err := a.vault().Secret(id, vault.Password)
+	v := a.vault()
+	if err := a.confirm(v, toShow+id); err != nil {
+		return "", err
+	}
+	b, err := v.Secret(id, vault.Password)
 	defer clear(b)
 	return string(b), err
 }
@@ -554,7 +614,11 @@ func (a *API) Reveal(id string) (string, error) {
 // CopyPassword puts the password on the clipboard without showing it to the
 // page, and clears it again after a while.
 func (a *API) CopyPassword(id string) error {
-	b, err := a.vault().Secret(id, vault.Password)
+	v := a.vault()
+	if err := a.confirm(v, toCopy+id); err != nil {
+		return err
+	}
+	b, err := v.Secret(id, vault.Password)
 	if err != nil {
 		return err
 	}
@@ -671,13 +735,19 @@ type ConnectResult struct {
 // Connect opens a terminal. accept is the fingerprint that the user has just
 // confirmed, or empty.
 func (a *API) Connect(ctx context.Context, id, accept string, cols, rows int) (ConnectResult, error) {
-	v := a.vault()
+	p := a.current.Load()
+	v := p.vault
 	it, err := v.Item(id)
 	if err != nil {
 		return ConnectResult{}, err
 	}
 	if it.Kind != "server" {
 		return ConnectResult{}, errors.New("this is not a server")
+	}
+	if asks(v, it.Env) {
+		if err := a.confirm(v, toConnect+id); err != nil {
+			return ConnectResult{}, err
+		}
 	}
 	t := sshx.Target{Host: it.Host, Port: it.Port, User: it.Username, Accept: accept, Cols: cols, Rows: rows}
 	for field, dst := range map[string]*[]byte{vault.PrivateKey: &t.Key, vault.Passphrase: &t.Passphrase, vault.Password: &t.Secret} {
@@ -699,6 +769,9 @@ func (a *API) Connect(ctx context.Context, id, accept string, cols, rows int) (C
 		q := "unknown"
 		if hk.Changed {
 			q = "changed"
+		}
+		if asks(v, it.Env) {
+			_ = a.grant(p, toConnect+id) // the same connection goes on after the answer
 		}
 		return ConnectResult{Question: q, Address: addr, KeyType: hk.Type, Fingerprint: hk.Fingerprint, SavedFingerprint: known.Fingerprint}, nil
 	}

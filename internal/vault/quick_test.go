@@ -152,3 +152,38 @@ func TestRestoreAndDisableTurnQuickOff(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCheckQuick(t *testing.T) {
+	v, chip := fresh(t), newChip()
+	if err := v.CheckQuick(chip); !errors.Is(err, ErrQuickStale) {
+		t.Fatalf("passed without Touch ID: %v", err)
+	}
+	if err := v.EnableQuick(chip); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CheckQuick(chip); err != nil {
+		t.Fatal(err)
+	}
+	chip.refuse = errors.New("no finger")
+	if err := v.CheckQuick(chip); err != chip.refuse {
+		t.Fatalf("passed without a finger: %v", err)
+	}
+	chip.refuse = nil
+
+	// Another program can write the file, with a key that needs no finger. It does
+	// not know this vault's key, so its file must not count.
+	forged, _, err := wrapQuick(chip, randomBytes(keySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.saveQuick(forged); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CheckQuick(chip); !errors.Is(err, ErrQuickStale) {
+		t.Fatalf("took a forged file: %v", err)
+	}
+	v.Lock()
+	if err := v.CheckQuick(chip); !errors.Is(err, ErrLocked) {
+		t.Fatalf("checked while locked: %v", err)
+	}
+}

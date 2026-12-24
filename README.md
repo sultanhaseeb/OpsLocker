@@ -12,6 +12,7 @@ connect with one click. There is no account, no server and no cloud.
   Connect to open an SSH terminal inside the app.
 - **Logins:** save the web address, username and password. Click to open the
   site, or copy the password.
+- **Variables:** save a name and a value, such as an API key. Click to copy the value.
 - **Projects and environments:** group by project, and label items with your own
   environments. You start with Prod. A terminal in a red environment has a red line.
 - **Tags:** add as many as you like, such as a region or a tool, and filter by them
@@ -77,6 +78,10 @@ make mac    # or: make linux, make windows
   holds a key that works only after a fingerprint match, and that key unwraps the vault. The master
   password is not stored. If a fingerprint is added or removed, you need the
   password again.
+- OpsLocker can ask for your fingerprint or master password each time before it shows
+  or copies a password, and before it connects in environments you choose, such as
+  Prod. So a program that can only click in the window can't use those secrets. This
+  turns on with Touch ID, and you can change it in Settings.
 - Saved private keys are never written to disk as plain text. SSH runs inside
   the app.
 - The vault locks when you are idle, when the laptop sleeps and, on a Mac, when
@@ -106,6 +111,9 @@ important servers, use short-lived credentials or a hardware key as well.
   they say only that there is one. On a Mac they also come when the app is closed: when
   you quit, macOS gets the times of the next reminders, and not what they are about.
   On Windows, reminders show inside the app.
+- In an environment that does not ask, anything that can click in the unlocked window
+  can connect to its servers and use the terminal. The same goes for a terminal that
+  is already open. Lock OpsLocker before you let an AI agent control your screen.
 - Open terminals keep running while the vault is locked. They are hidden and take
   no input.
 - Old backups still open with the master password they were made with.
@@ -122,6 +130,7 @@ This code has not had an independent security review. To report a problem, see
 | `internal/sshx` | SSH connections and terminals |
 | `internal/touchid` | Fingerprint unlock on a Mac |
 | `api.go` | Everything the window can ask for |
+| `confirm.go` | Asking who is there before a secret is used |
 | `frontend/src` | The interface (React and TypeScript) |
 
 The first profile's vault is `OpsLocker/vault.oplk` in your user config folder. On a

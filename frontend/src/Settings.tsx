@@ -23,6 +23,7 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [touch, setTouch] = useState<TouchID | null>(null);
+  const asking = state.prefs.confirm === "on";
   const checkTouch = () => api.touchID().then(setTouch, () => {});
   useEffect(() => void checkTouch(), []);
 
@@ -83,11 +84,28 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
                 : "Unlock the vault on this Mac with your fingerprint. Your master password is not stored."}
             </p>
             <button className="btn" disabled={busy || (!touch.enabled && !touch.available)}
-              onClick={() => attempt(async () => { await api.setTouchID(!touch.enabled); await checkTouch(); })}>
+              onClick={() => attempt(async () => { await api.setTouchID(!touch.enabled); await checkTouch(); await onChanged(); })}>
               {touch.enabled ? "Turn off Touch ID" : "Turn on Touch ID"}
             </button>
           </div>
         )}
+        <div>
+          <span className="mb-[6px] block font-medium">Confirm that it's you</span>
+          <p className="mb-2 text-soft">Asks for {touch?.enabled ? "your fingerprint or master password" : "your master password"} each time, even while the vault is unlocked. Another program that clicks in this window can't answer.</p>
+          <div className="space-y-2">
+            <label className="flex items-center gap-[10px]">
+              <input type="checkbox" className="size-4 accent-accent" checked={asking} disabled={busy} onChange={() => prefs({ confirm: asking ? "off" : "on" })} />
+              Before showing or copying a password
+            </label>
+            {asking && state.envs.map((e) => (
+              <label key={e.id} className="flex items-center gap-[10px]">
+                <input type="checkbox" className="size-4 accent-accent" checked={e.ask} disabled={busy}
+                  onChange={() => attempt(async () => { await api.saveEnv({ ...e, ask: !e.ask }); await onChanged(); })} />
+                <span className="min-w-0 truncate">Before connecting to a server in {e.name}</span>
+              </label>
+            ))}
+          </div>
+        </div>
         <div>
           <span className="mb-[6px] block font-medium">Appearance</span>
           <Choice label="Appearance" value={theme} onChange={(t) => { choose(t); setTheme(t); }}

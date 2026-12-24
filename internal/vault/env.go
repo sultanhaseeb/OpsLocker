@@ -15,6 +15,7 @@ type Env struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Color string `json:"color"` // one of envColors
+	Ask   bool   `json:"ask"`   // before connecting, when Prefs.Confirm is on
 }
 
 const (
@@ -26,9 +27,9 @@ var (
 	envColors = []string{"red", "amber", "green", "blue", "purple", "grey"}
 
 	// A new vault starts with one, and the user adds the others.
-	firstEnvs = []Env{{"prod", "Prod", "red"}}
+	firstEnvs = []Env{{"prod", "Prod", "red", true}}
 	// Vaults from before environments could be changed had these three.
-	oldEnvs = []Env{{"prod", "Prod", "red"}, {"staging", "Staging", "amber"}, {"dev", "Dev", "blue"}}
+	oldEnvs = []Env{{"prod", "Prod", "red", true}, {"staging", "Staging", "amber", false}, {"dev", "Dev", "blue", false}}
 )
 
 // CleanName trims a name that the user typed and checks that it can be shown.

@@ -1,13 +1,14 @@
 import { Call, Events } from "@wailsio/runtime";
 
-export type Kind = "server" | "login";
+export type Kind = "server" | "login" | "variable";
 export type Color = "red" | "amber" | "green" | "blue" | "purple" | "grey";
 
-export interface Env { id: string; name: string; color: Color }
+/** ask: confirm before connecting, when Prefs.confirm is on. */
+export interface Env { id: string; name: string; color: Color; ask: boolean }
 
 export interface Profile { id: string; name: string }
 
-export interface Prefs { autoLockMinutes: number; clipboardSeconds: number }
+export interface Prefs { autoLockMinutes: number; clipboardSeconds: number; confirm: "" | "on" | "off" }
 
 /** A place in the window, in points from its top left. */
 export interface Spot { x: number; y: number }
@@ -103,32 +104,67 @@ function readable(e: unknown): string {
   return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : "Something went wrong.";
 }
 
+/** What the user is asked to confirm. The app knows it as "what"; see confirm.go. */
+export interface Question { what: string; title: string; detail: string }
+
+let asker: ((q: Question) => Promise<boolean>) | null = null;
+export const setAsker = (fn: typeof asker) => { asker = fn; };
+
+class Cancelled extends Error {}
+
+/** Makes a call, and once more after the user has confirmed it, if the app wants that. */
+async function guarded<T>(q: Question, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (message(e) !== "Confirm that it is you." || !asker) throw e;
+  }
+  if (!(await asker(q))) throw new Cancelled();
+  return fn();
+}
+
+const lessSafe: Question = { what: "settings", title: "Change this setting?", detail: "OpsLocker will ask you less often before it uses a password or key." };
+
+type Named = Pick<Item, "id" | "name" | "kind">;
+
+/** What an item keeps secret. */
+export const secretOf = (i: { kind: Kind }) => (i.kind === "variable" ? "value" : "password");
+
 export const api = {
   state: () => call<AppState>("State"),
   createProfile: (name: string, password: string) => call<void>("CreateProfile", name, password),
   chooseProfile: (id: string) => call<void>("ChooseProfile", id),
   renameProfile: (name: string) => call<void>("RenameProfile", name),
   deleteProfile: (password: string) => call<void>("DeleteProfile", password),
-  saveEnv: (env: Env) => call<Env>("SaveEnv", env),
-  deleteEnv: (id: string) => call<void>("DeleteEnv", id),
+  saveEnv: (env: Env) => guarded(lessSafe, () => call<Env>("SaveEnv", env)),
+  deleteEnv: (id: string) => guarded(lessSafe, () => call<void>("DeleteEnv", id)),
   unlock: (password: string) => call<void>("Unlock", password),
   touchID: () => call<TouchID>("TouchID"),
   unlockTouchID: (at: Spot) => call<boolean>("UnlockTouchID", at),
   moveTouchID: (to: Spot) => call<void>("MoveTouchID", to),
   cancelTouchID: () => call<void>("CancelTouchID"),
   setTouchID: (on: boolean) => call<boolean>("SetTouchID", on),
+  confirmTouchID: (what: string, at: Spot) => call<boolean>("ConfirmTouchID", what, at),
+  confirmPassword: (what: string, password: string) => call<void>("ConfirmPassword", what, password),
   lock: () => call<void>("Lock"),
   touch: () => call<void>("Touch"),
   list: () => call<Item[]>("List"),
-  save: (input: ItemInput) => call<Item>("Save", input),
+  save: (input: ItemInput) => guarded(
+    { what: `change:${input.id}`, title: `Change ${input.name}?`, detail: "This changes where its saved password or key can be used." },
+    () => call<Item>("Save", input)),
   remove: (id: string) => call<void>("Delete", id),
   openURL: (id: string) => call<void>("OpenURL", id),
-  reveal: (id: string) => call<string>("Reveal", id),
-  copyPassword: (id: string) => call<void>("CopyPassword", id),
+  reveal: (i: Named) => guarded(
+    { what: `show:${i.id}`, title: `Show this ${secretOf(i)}?`, detail: `The ${secretOf(i)} of ${i.name} will be visible on your screen.` },
+    () => call<string>("Reveal", i.id)),
+  copyPassword: (i: Named) => guarded(
+    { what: `copy:${i.id}`, title: `Copy this ${secretOf(i)}?`, detail: `Other apps can read the ${secretOf(i)} of ${i.name} until the clipboard clears.` },
+    () => call<void>("CopyPassword", i.id)),
   copyUsername: (id: string) => call<void>("CopyUsername", id),
   pickKey: () => call<PickedKey | null>("PickKey"),
-  connect: (id: string, accept: string, cols: number, rows: number) =>
-    call<ConnectResult>("Connect", id, accept, cols, rows),
+  connect: (i: Item, accept: string, cols: number, rows: number) => guarded(
+    { what: `connect:${i.id}`, title: `Connect to ${i.name}?`, detail: address(i) },
+    () => call<ConnectResult>("Connect", i.id, accept, cols, rows)),
   forgetHost: (id: string) => call<void>("ForgetHost", id),
   poll: () => call<Chunk[]>("Poll"),
   send: (session: string, base64: string) => call<void>("Send", session, base64),
@@ -151,7 +187,8 @@ export const api = {
   onLocked: (fn: () => void) => Events.On("locked", fn),
 };
 
-export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Empty when the user chose to cancel. */
+export const message = (e: unknown) => (e instanceof Cancelled ? "" : e instanceof Error ? e.message : String(e));
 
 export const address = (i: Pick<Item, "username" | "host" | "port">) =>
   `${i.username}@${i.host}${i.port === 22 ? "" : `:${i.port}`}`;

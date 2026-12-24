@@ -32,7 +32,7 @@ var (
 // package except through Secret.
 type Item struct {
 	ID       string   `json:"id"`
-	Kind     string   `json:"kind"` // "server" or "login"
+	Kind     string   `json:"kind"` // "server", "login" or "variable"
 	Name     string   `json:"name"`
 	Project  string   `json:"project"`
 	Env      string   `json:"env"` // the ID of an Env, or empty
@@ -73,7 +73,16 @@ type HostKey struct {
 type Prefs struct {
 	AutoLockMinutes  int `json:"autoLockMinutes"`
 	ClipboardSeconds int `json:"clipboardSeconds"`
+
+	// Confirm says whether the app asks who is there before it uses a secret. It is
+	// empty until the user chooses, or turns on Touch ID.
+	Confirm string `json:"confirm"`
 }
+
+const (
+	ConfirmOn  = "on"
+	ConfirmOff = "off"
+)
 
 var DefaultPrefs = Prefs{AutoLockMinutes: 5, ClipboardSeconds: 20}
 
@@ -83,6 +92,9 @@ func (p Prefs) check() error {
 	}
 	if p.ClipboardSeconds < 5 || p.ClipboardSeconds > 300 {
 		return errors.New("clipboard clearing must be between 5 and 300 seconds")
+	}
+	if p.Confirm != "" && p.Confirm != ConfirmOn && p.Confirm != ConfirmOff {
+		return errors.New("choose whether to confirm before a secret is used")
 	}
 	return nil
 }
@@ -509,7 +521,27 @@ func (v *Vault) SetPrefs(p Prefs) error {
 	if err := p.check(); err != nil {
 		return err
 	}
-	return v.change(func(b *body) error { b.Prefs = p; return nil })
+	return v.change(func(b *body) error { b.setPrefs(p); return nil })
+}
+
+func (b *body) setPrefs(p Prefs) {
+	if b.Prefs.Confirm == "" && p.Confirm == ConfirmOn {
+		for i, e := range b.Envs { // saved before environments had this choice
+			b.Envs[i].Ask = e.Ask || e.ID == "prod" || e.Color == "red"
+		}
+	}
+	b.Prefs = p
+}
+
+// StartConfirm turns on the question before a secret is used, unless the user has
+// chosen already.
+func (v *Vault) StartConfirm() error {
+	p := v.Prefs()
+	if p.Confirm != "" {
+		return nil
+	}
+	p.Confirm = ConfirmOn
+	return v.SetPrefs(p)
 }
 
 func (v *Vault) HostKey(addr string) (HostKey, bool, error) {
