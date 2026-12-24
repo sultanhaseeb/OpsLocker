@@ -34,6 +34,8 @@ type API struct {
 	ssh      *sshx.Manager
 	app      *application.App
 
+	reminders *reminders
+
 	screenLocked func() bool
 	window       func() unsafe.Pointer // the native window, for the fingerprint sign
 
@@ -59,7 +61,7 @@ func (a *API) vault() *vault.Vault { return a.current.Load().vault }
 type pickedKey struct{ data []byte }
 
 func NewAPI(dir string) *API {
-	a := &API{profiles: profile.Store{Dir: dir}, touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{},
+	a := &API{profiles: profile.Store{Dir: dir}, touch: touchid.Find(), ssh: sshx.NewManager(), picked: map[string]pickedKey{}, reminders: newReminders(),
 		screenLocked: screenLocked, window: func() unsafe.Pointer { return nil }}
 	a.choose(a.profiles.Last())
 	return a
@@ -91,6 +93,7 @@ func (a *API) unlocked(p *opened) bool {
 		a.ssh.CloseAll()
 	}
 	_ = a.profiles.Opened(p.id) // only to choose it next time
+	a.loadTasks(p, "", true)
 	return true
 }
 
@@ -105,8 +108,10 @@ func (a *API) start(app *application.App) {
 
 func (a *API) shutdown() {
 	a.ssh.CloseAll()
+	a.hideTasks(a.current.Load())
 	a.vault().Lock()
 	a.clearClipboard(true)
+	a.handOver()
 }
 
 // now drops the monotonic clock, which stops while a laptop sleeps.
@@ -114,6 +119,11 @@ func now() time.Time { return time.Now().Round(0) }
 
 func (a *API) tick() {
 	a.clearClipboard(false)
+	a.autoLock()
+	a.remind(now()) // last, so that a locked screen never shows what a task is
+}
+
+func (a *API) autoLock() {
 	if !a.vault().Unlocked() {
 		return
 	}
@@ -135,12 +145,14 @@ type State struct {
 	Version  string            `json:"version"`
 	Path     string            `json:"path"`
 	Prefs    vault.Prefs       `json:"prefs"`
-	Envs     []vault.Env       `json:"envs"` // empty while locked
+	Envs     []vault.Env       `json:"envs"`    // empty while locked
+	Ringing  int               `json:"ringing"` // reminders that wait for an answer
 }
 
 func (a *API) State() State {
 	p := a.current.Load()
-	return State{a.profiles.List(), p.id, p.vault.Unlocked(), runtime.GOOS, version, p.vault.Path(), p.vault.Prefs(), p.vault.Envs()}
+	return State{a.profiles.List(), p.id, p.vault.Unlocked(), runtime.GOOS, version, p.vault.Path(), p.vault.Prefs(), p.vault.Envs(),
+		len(a.reminders.ringing(p.id))}
 }
 
 var errLockFirst = errors.New("lock the vault first")
@@ -192,6 +204,7 @@ func (a *API) DeleteProfile(password string) error {
 	a.ssh.CloseAll()
 	err := a.profiles.Delete(p.id) // this also locks it
 	if err == nil {
+		a.dropTasks(p.id)
 		a.choose(a.profiles.Last())
 	}
 	a.Lock()
@@ -211,7 +224,9 @@ func (a *API) Unlock(password string) error {
 // Lock forgets the keys. Open terminals keep running but take no input until
 // the vault is unlocked again.
 func (a *API) Lock() {
-	a.vault().Lock()
+	p := a.current.Load()
+	a.hideTasks(p)
+	p.vault.Lock()
 	a.mu.Lock()
 	for id, k := range a.picked {
 		clear(k.data)
@@ -770,6 +785,7 @@ func (a *API) restore(p *opened, name, path string) error {
 	if err := p.vault.Restore(path); err != nil {
 		return err
 	}
+	a.dropTasks(p.id)
 	a.touch.Cancel() // it was waiting to open the vault that is now replaced
 	return nil
 }

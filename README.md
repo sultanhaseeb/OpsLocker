@@ -16,6 +16,9 @@ connect with one click. There is no account, no server and no cloud.
   environments. You start with Prod. A terminal in a red environment has a red line.
 - **Tags:** add as many as you like, such as a region or a tool, and filter by them
   together with the project and environment.
+- **Tasks:** write down what to do and when, such as "Start the VM" on Monday at
+  09:00. OpsLocker reminds you before the time, and again every few minutes until
+  you mark it as done.
 - **Profiles:** keep work and personal apart. Each profile has its own vault,
   master password and environments.
 
@@ -99,6 +102,10 @@ important servers, use short-lived credentials or a hardware key as well.
 - Profile names are not encrypted, because the lock screen shows them.
 - After you import a PEM file, the original is still on your disk. Test the
   connection, then delete it.
+- Reminders say what a task is only while its vault is unlocked. While it is locked,
+  they say only that there is one. On a Mac they also come when the app is closed: when
+  you quit, macOS gets the times of the next reminders, and not what they are about.
+  On Windows, reminders show inside the app.
 - Open terminals keep running while the vault is locked. They are hidden and take
   no input.
 - Old backups still open with the master password they were made with.

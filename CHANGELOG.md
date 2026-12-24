@@ -2,6 +2,12 @@
 
 This project uses [semantic versioning](https://semver.org).
 
+## Unreleased
+
+- Tasks with a date and time. Choose when the first reminder comes and how often it
+  repeats until the task is done. Reminders show in the app and, on macOS and Linux,
+  as notifications. On a Mac they also come while the app is closed
+
 ## 1.0.0
 
 The first release.

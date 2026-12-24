@@ -1,6 +1,6 @@
 import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, message, type AppState, type ConnectResult, type Env, type Item, type Kind } from "./api";
+import { api, message, type AppState, type ConnectResult, type Env, type Item, type Kind, type Task } from "./api";
 import { Envs } from "./envs";
 import { HostQuestion } from "./HostQuestion";
 import { ItemForm } from "./ItemForm";
@@ -10,21 +10,25 @@ import { addSession, keepSessions, pump, removeSession, useSessions } from "./se
 import { Select } from "./Select";
 import { Settings } from "./Settings";
 import { TagFilter } from "./tags";
+import { Reminders, TaskForm, TasksPage } from "./tasks";
 import { TerminalView } from "./TerminalView";
 import { Choice, Logo } from "./ui";
 
 const EVERYTHING = "\0all"; // not a name that a project can have
+const TASKS = "\0tasks"; // not the ID of a session
 const none: Env[] = [];
 
 export function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [items, setItems] = useState<Item[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskForm, setTaskForm] = useState<{ task: Task | null } | null>(null);
   const [project, setProject] = useState(EVERYTHING);
   const [kind, setKind] = useState<Kind | "any">("any");
   const [env, setEnv] = useState("any");
   const [picked, setTags] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const [wanted, setView] = useState(""); // a session's ID, or empty for the list
+  const [wanted, setView] = useState(""); // a session's ID, TASKS, or empty for the list
   const [form, setForm] = useState<{ item: Item | null } | null>(null);
   const [settings, setSettings] = useState(false);
   const [question, setQuestion] = useState<{ item: Item; q: ConnectResult } | null>(null);
@@ -32,12 +36,14 @@ export function App() {
   const [note, setNote] = useState<{ text: string; bad?: boolean; stay?: boolean } | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const sessions = useSessions();
-  const view = sessions.some((x) => x.id === wanted) ? wanted : ""; // it can be closed from elsewhere
+  const terminal = sessions.some((x) => x.id === wanted);
+  const view = terminal || wanted === TASKS ? wanted : ""; // it can be closed from elsewhere
 
   const refresh = useCallback(async () => {
     const s = await api.state();
     if (s.unlocked) keepSessions(s.profile);
     setItems(s.unlocked ? await api.list() : []);
+    setTasks(s.unlocked ? await api.tasks() : []);
     setState(s);
   }, []);
 
@@ -45,16 +51,18 @@ export function App() {
   const attempt = useCallback(async (fn: () => Promise<void>) => {
     try { await fn(); } catch (e) { say(message(e), { bad: true }); }
   }, [say]);
+  const act = useCallback((fn: () => Promise<void>) => void attempt(fn).then(refresh), [attempt, refresh]);
 
   useEffect(() => {
     void refresh();
     void pump();
     const off = api.onLocked(() => {
       // Leave nothing from the vault on the page.
-      setItems([]); setForm(null); setSettings(false); setQuestion(null); setNote(null); setQuery("");
+      setItems([]); setTasks([]); setTaskForm(null); setForm(null); setSettings(false); setQuestion(null); setNote(null); setQuery("");
       setProject(EVERYTHING); setKind("any"); setEnv("any"); setTags([]);
       void refresh();
     });
+    const offTasks = api.onTasks(() => void refresh());
     let last = 0;
     const active = () => {
       if (Date.now() - last < 10_000) return;
@@ -63,7 +71,7 @@ export function App() {
     };
     const kinds = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
     kinds.forEach((k) => addEventListener(k, active, { passive: true, capture: true }));
-    return () => { off(); kinds.forEach((k) => removeEventListener(k, active, { capture: true })); };
+    return () => { off(); offTasks(); kinds.forEach((k) => removeEventListener(k, active, { capture: true })); };
   }, [refresh]);
 
   const unlocked = !!state?.unlocked;
@@ -79,14 +87,14 @@ export function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      const mod = mac ? e.metaKey : e.ctrlKey && (e.shiftKey || !view); // Ctrl+K belongs to an open terminal
+      const mod = mac ? e.metaKey : e.ctrlKey && (e.shiftKey || !terminal); // Ctrl+K belongs to an open terminal
       if (!unlocked || !mod || document.querySelector("dialog[open]")) return;
       if (e.key.toLowerCase() === "k") { e.preventDefault(); setView(""); setTimeout(() => search.current?.select()); }
       if (e.key.toLowerCase() === "l") { e.preventDefault(); void api.lock(); }
     };
     addEventListener("keydown", key, true);
     return () => removeEventListener("keydown", key, true);
-  }, [mac, unlocked, view]);
+  }, [mac, unlocked, terminal]);
 
   const projects = useMemo(() => [...new Set(items.map((i) => i.project))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b))), [items]);
   const chosen = project !== EVERYTHING && !projects.includes(project) ? EVERYTHING : project;
@@ -139,6 +147,7 @@ export function App() {
   const close = (id: string) => { removeSession(id); if (view === id) setView(""); };
   const pick = (p: string, k: Kind | "any") => { setProject(p); setKind(k); setView(""); };
   const reset = () => { setProject(EVERYTHING); setEnv("any"); setTags([]); };
+  const waiting = tasks.filter((t) => !t.doneAt).length;
   const nav = (on: boolean) => `flex w-full items-center gap-2 rounded-[6px] px-[10px] py-2 text-left focus-visible:-outline-offset-2 ${on ? "bg-chosen font-medium" : "hover:bg-chosen/60"}`;
   const all = !view && chosen === EVERYTHING;
 
@@ -164,6 +173,11 @@ export function App() {
                   <span className="font-normal tabular-nums text-soft">{k === "any" ? items.length : items.filter((i) => i.kind === k).length}</span>
                 </button>
               ))}
+              <button aria-current={view === TASKS ? "page" : undefined} className={nav(view === TASKS)} onClick={() => setView(TASKS)}>
+                <span className="flex-1">Tasks</span>
+                {tasks.some((t) => t.ringing) && <span className="size-2 rounded-full bg-link" role="img" aria-label="A reminder is waiting" />}
+                <span className="font-normal tabular-nums text-soft">{waiting}</span>
+              </button>
             </div>
             {projects.some(Boolean) && (
               <div className="space-y-[2px]">
@@ -258,6 +272,11 @@ export function App() {
               )}
             </div>
           </div>
+          {view === TASKS && (
+            <div className="absolute inset-0 flex flex-col bg-surface">
+              <TasksPage tasks={tasks} mac={mac} act={act} onAdd={() => setTaskForm({ task: null })} onEdit={(task) => setTaskForm({ task })} />
+            </div>
+          )}
           {sessions.map((s) => (
             <TerminalView key={s.id} session={s} visible={unlocked && view === s.id} mac={mac} onClose={() => close(s.id)}
               onAnother={() => connect(items.find((i) => i.id === s.item.id) ?? s.item)}
@@ -271,6 +290,13 @@ export function App() {
           )}
         </main>
 
+        <Reminders tasks={tasks} act={act} />
+        {taskForm && <TaskForm key={taskForm.task?.id ?? "new"} task={taskForm.task} onClose={() => setTaskForm(null)} onSaved={(text) => {
+          setTaskForm(null);
+          void refresh();
+          say(text);
+          if (mac) void api.askNotifications().catch(() => {}); // macOS shows its question only the first time
+        }} />}
         {form && (
           <ItemForm key={form.item?.id ?? "new"} item={form.item} projects={projects.filter(Boolean)} known={known} onEnvs={refresh} project={chosen === EVERYTHING ? "" : chosen}
             onClose={() => setForm(null)}

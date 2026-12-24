@@ -66,6 +66,14 @@ func main() {
 		Linux:      application.LinuxOptions{ApplicationID: "io.github.sultanhaseeb.opslocker"},
 		OnShutdown: api.shutdown,
 	})
+	show := func() {
+		if window != nil {
+			window.Show()
+			window.Restore()
+			window.Focus()
+		}
+	}
+	api.reminders.out = newNotifier(show, func() { window.Flash(true) })
 	api.start(app)
 
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{

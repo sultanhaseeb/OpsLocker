@@ -23,7 +23,22 @@ export interface AppState {
   path: string;
   prefs: Prefs;
   envs: Env[];
+  ringing: number; // reminders that wait, also while locked
 }
+
+export interface Task {
+  id: string;
+  title: string;
+  note: string;
+  due: string; // a time in UTC, as are the others
+  before: number; // minutes from the first reminder to due
+  every: number; // minutes between reminders, or 0 for no repeat
+  snoozed?: string;
+  doneAt?: string;
+  ringing: boolean;
+}
+
+export type TaskInput = Pick<Task, "id" | "title" | "note" | "due" | "before" | "every">;
 
 export interface Item {
   id: string;
@@ -124,6 +139,15 @@ export const api = {
   exportBackup: () => call<string>("ExportBackup"),
   /** With a name, the backup becomes a new profile. */
   restoreBackup: (name: string) => call<boolean>("RestoreBackup", name),
+  tasks: () => call<Task[]>("Tasks"),
+  saveTask: (t: TaskInput) => call<void>("SaveTask", t),
+  finishTask: (id: string, done: boolean) => call<void>("FinishTask", id, done),
+  snoozeTask: (id: string, minutes: number) => call<void>("SnoozeTask", id, minutes),
+  hideTask: (id: string) => call<void>("HideTask", id),
+  deleteTask: (id: string) => call<void>("DeleteTask", id),
+  notifications: () => call<boolean>("Notifications"),
+  askNotifications: () => call<boolean>("AskNotifications"),
+  onTasks: (fn: () => void) => Events.On("tasks", fn),
   onLocked: (fn: () => void) => Events.On("locked", fn),
 };
 

@@ -92,6 +92,7 @@ type body struct {
 	Hosts map[string]HostKey `json:"hosts"`
 	Prefs Prefs              `json:"prefs"`
 	Envs  []Env              `json:"envs"` // nil only in vaults from before it existed
+	Tasks []Task             `json:"tasks,omitempty"`
 }
 
 // Vault is safe for use from several goroutines.
@@ -343,7 +344,7 @@ func (v *Vault) ChangePassword(old, next string) error {
 }
 
 func (b *body) clone() *body {
-	c := &body{Prefs: b.Prefs, Envs: slices.Clone(b.Envs), Hosts: make(map[string]HostKey, len(b.Hosts)), Items: make([]Item, len(b.Items))}
+	c := &body{Prefs: b.Prefs, Envs: slices.Clone(b.Envs), Tasks: slices.Clone(b.Tasks), Hosts: make(map[string]HostKey, len(b.Hosts)), Items: make([]Item, len(b.Items))}
 	for k, h := range b.Hosts {
 		c.Hosts[k] = h
 	}

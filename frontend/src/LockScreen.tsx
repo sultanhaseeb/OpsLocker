@@ -1,4 +1,4 @@
-import { Check, Fingerprint } from "lucide-react";
+import { Bell, Check, Fingerprint } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { api, message, type AppState, type TouchID } from "./api";
@@ -91,7 +91,7 @@ export function LockScreen({ state, terminals, onOpen, onRefresh, onNote }: {
   }, [fresh]);
 
   // Text above the sign can appear or go away, which moves it.
-  useEffect(() => { if (waiting && listening.current) void api.moveTouchID(spot()).catch(() => {}); }, [waiting, problem, note, lost, state.profiles]);
+  useEffect(() => { if (waiting && listening.current) void api.moveTouchID(spot()).catch(() => {}); }, [waiting, problem, note, lost, state.profiles, state.ringing]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -170,6 +170,12 @@ export function LockScreen({ state, terminals, onOpen, onRefresh, onNote }: {
               );
             })}
           </div>
+        )}
+        {!fresh && state.ringing > 0 && (
+          <p role="status" className="flex items-center gap-[10px] rounded-[7px] bg-blue-bg px-3 py-[10px] text-blue">
+            <Bell size={16} aria-hidden="true" className="shrink-0" />
+            {state.ringing === 1 ? "You have a task to do." : `You have ${state.ringing} tasks to do.`} Unlock to see {state.ringing === 1 ? "it" : "them"}.
+          </p>
         )}
         {lost > 0 && (
           <p className="rounded-[7px] bg-amber-bg px-3 py-[10px] text-amber">
