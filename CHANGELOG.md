@@ -2,11 +2,18 @@
 
 This project uses [semantic versioning](https://semver.org).
 
-## Unreleased
+## 1.1.0
 
+- Variables: a new type of item with only a name and a value, such as an API key
 - Tasks with a date and time. Choose when the first reminder comes and how often it
   repeats until the task is done. Reminders show in the app and, on macOS and Linux,
   as notifications. On a Mac they also come while the app is closed
+- A fingerprint or the master password each time before a password is shown or copied,
+  and before connecting to a server in Prod. This turns on with Touch ID; Settings has
+  a choice for each environment
+
+After you use this version, don't open the vault with 1.0.0 again: it would drop your
+tasks and these settings.
 
 ## 1.0.0
 
