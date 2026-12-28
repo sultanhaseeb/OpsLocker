@@ -39,7 +39,15 @@ sed "s/@VERSION@/$VERSION/g" build/Info.plist > "$APP/Contents/Info.plist"
 if [ "$(uname -s)" = Darwin ]; then
   # "-" signs without an Apple account. Set SIGN_ID to a Developer ID to
   # avoid the warning on other people's Macs.
-  codesign --force --options runtime --sign "${SIGN_ID:--}" "$APP"
+  if [ -n "${SIGN_ID:-}" ]; then
+    codesign --force --options runtime --sign "$SIGN_ID" "$APP"
+  else
+    # Without this requirement every build is a different app to macOS. It then keeps
+    # the reminders that an older build left when it closed, and the new one can't
+    # cancel them.
+    id="$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")"
+    codesign --force --options runtime --sign - -r="designated => identifier \"$id\"" "$APP"
+  fi
   if [ -n "${DMG:-}" ]; then
     mkdir -p dist/tmp/dmg
     cp -R "$APP" dist/tmp/dmg/
