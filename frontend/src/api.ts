@@ -13,6 +13,11 @@ export interface Prefs { autoLockMinutes: number; clipboardSeconds: number; conf
 /** A place in the window, in points from its top left. */
 export interface Spot { x: number; y: number }
 
+/** A bucket and how the AWS CLI reaches it. */
+export interface S3Target { bucket: string; profile: string; region: string }
+
+export interface S3Copy { key: string; version: string; name: string; at: string; size: number }
+
 export interface TouchID { available: boolean; enabled: boolean }
 
 export interface AppState {
@@ -22,8 +27,10 @@ export interface AppState {
   platform: string;
   version: string;
   path: string;
+  recovery: boolean; // whether the chosen profile has a recovery key, also while locked
   prefs: Prefs;
   envs: Env[];
+  s3: (S3Target & { savedAt?: string }) | null; // null while locked, or without an S3 backup
   ringing: number; // reminders that wait, also while locked
 }
 
@@ -56,6 +63,9 @@ export interface Item {
   hasKey: boolean;
   keyType: string;
   keyFingerprint: string;
+  expires?: string; // a time in UTC; only a variable has one
+  warnDays: number; // from the first reminder to expires
+  ringing: boolean;
 }
 
 /** A null secret stays as it was; an empty one is removed. */
@@ -75,6 +85,8 @@ export interface ItemInput {
   keyToken: string;
   keyText: string;
   removeKey: boolean;
+  expires: string | null;
+  warnDays: number;
 }
 
 export interface PickedKey { token: string; path: string; type: string; fingerprint: string; encrypted: boolean }
@@ -171,16 +183,30 @@ export const api = {
   resize: (session: string, cols: number, rows: number) => call<void>("Resize", session, cols, rows),
   closeSession: (session: string) => call<void>("CloseSession", session),
   changePassword: (current: string, next: string) => call<void>("ChangePassword", current, next),
+  /** Makes a key to show. It counts only after saveRecovery. */
+  newRecovery: () => call<string>("NewRecovery"),
+  copyRecovery: () => call<void>("CopyRecovery"),
+  saveRecovery: (password: string) => call<void>("SaveRecovery", password),
+  recover: (code: string, next: string) => call<void>("Recover", code, next),
   setPrefs: (p: Prefs) => call<void>("SetPrefs", p),
   exportBackup: () => call<string>("ExportBackup"),
   /** With a name, the backup becomes a new profile. */
   restoreBackup: (name: string) => call<boolean>("RestoreBackup", name),
+  s3Profiles: () => call<string[]>("S3Profiles"),
+  s3SignIn: (profile: string) => call<void>("S3SignIn", profile),
+  setS3: (t: S3Target) => call<void>("SetS3", t),
+  stopS3: () => call<void>("StopS3"),
+  backupS3: () => call<void>("BackupS3"),
+  s3Copies: (t: S3Target) => call<S3Copy[]>("S3Copies", t),
+  /** With a name, the copy becomes a new profile. */
+  restoreS3: (t: S3Target, c: S3Copy, name: string) => call<void>("RestoreS3", t, c.key, c.version, name),
   tasks: () => call<Task[]>("Tasks"),
   saveTask: (t: TaskInput) => call<void>("SaveTask", t),
   finishTask: (id: string, done: boolean) => call<void>("FinishTask", id, done),
   snoozeTask: (id: string, minutes: number) => call<void>("SnoozeTask", id, minutes),
   hideTask: (id: string) => call<void>("HideTask", id),
   deleteTask: (id: string) => call<void>("DeleteTask", id),
+  hideExpiry: (id: string) => call<void>("HideExpiry", id),
   notifications: () => call<boolean>("Notifications"),
   askNotifications: () => call<boolean>("AskNotifications"),
   onTasks: (fn: () => void) => Events.On("tasks", fn),

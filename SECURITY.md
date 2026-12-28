@@ -16,6 +16,7 @@ Only the latest release gets fixes.
 ## In scope
 
 - Opening a vault, or learning what is in it, without the master password
+  or the recovery key
 - Changing a vault file without OpsLocker noticing
 - Getting secrets out of the app while it is locked
 - Reaching one profile's items or terminals from another profile

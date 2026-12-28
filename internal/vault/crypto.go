@@ -21,7 +21,7 @@ import (
 
 const (
 	formatName    = "opslocker-vault"
-	formatVersion = 1
+	formatVersion = 2 // the newest that this version reads; see write
 	keySize       = chacha20poly1305.KeySize
 	saltSize      = 32
 )
@@ -107,6 +107,8 @@ type file struct {
 	KDF     kdfParams `json:"kdf"`
 	Key     sealed    `json:"key"`
 	Body    sealed    `json:"body"`
+
+	Recovery *recovery `json:"recovery,omitempty"`
 }
 
 func parseFile(b []byte) (*file, error) {

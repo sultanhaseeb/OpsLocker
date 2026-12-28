@@ -1,6 +1,7 @@
 import { Braces, Copy, Globe, Pencil, Server } from "lucide-react";
 import { address, type Item, type Kind } from "./api";
 import { EnvChip, useEnv } from "./envs";
+import { Expires } from "./expiry";
 
 const kinds: Record<Kind, [typeof Server, string]> = {
   server: [Server, "Server"], login: [Globe, "Login"], variable: [Braces, "Variable"],
@@ -23,6 +24,7 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
           <span className="min-w-0">
             <span className="block truncate" title={item.name}>{item.name}</span>
             {item.tags.length > 0 && <span className="block truncate text-[13px] font-normal leading-[18px] text-soft" title={item.tags.join(", ")}>{item.tags.join(", ")}</span>}
+            <Expires item={item} className="min-[961px]:hidden" />
           </span>
         </span>
       </th>
@@ -30,6 +32,7 @@ export function ItemRow({ item, first, busy, live, onGo, onCopy, onEdit }: {
         <span className="selectable block truncate font-mono text-[13px] text-mid">
           {keeps ? <span aria-label="Hidden value" className="text-soft">••••••••</span> : server ? address(item) : item.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}
         </span>
+        <Expires item={item} />
       </td>
       <td className={cell}><EnvChip id={item.env} /></td>
       <td className={cell}>

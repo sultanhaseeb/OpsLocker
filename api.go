@@ -43,6 +43,7 @@ type API struct {
 	touched   time.Time
 	picked    map[string]pickedKey // keys chosen from disk, not saved yet
 	confirmed map[string]time.Time // what the user has confirmed, and until when
+	recovery  string               // a recovery key that is on the screen, not saved yet
 	clipboard string               // what we put there and still have to clear
 	clearAt   time.Time
 	terminals string // the profile that the open terminals belong to
@@ -98,7 +99,7 @@ func (a *API) unlocked(p *opened) bool {
 	if p.vault.QuickEnabled() {
 		_ = p.vault.StartConfirm() // for those who had Touch ID before this existed
 	}
-	a.loadTasks(p, "", true)
+	a.loadReminders(p, "", true)
 	return true
 }
 
@@ -113,7 +114,7 @@ func (a *API) start(app *application.App) {
 
 func (a *API) shutdown() {
 	a.ssh.CloseAll()
-	a.hideTasks(a.current.Load())
+	a.hideReminders(a.current.Load())
 	a.vault().Lock()
 	a.clearClipboard(true)
 	a.handOver()
@@ -149,14 +150,16 @@ type State struct {
 	Platform string            `json:"platform"`
 	Version  string            `json:"version"`
 	Path     string            `json:"path"`
+	Recovery bool              `json:"recovery"` // whether there is a recovery key
 	Prefs    vault.Prefs       `json:"prefs"`
 	Envs     []vault.Env       `json:"envs"`    // empty while locked
+	S3       *vault.Cloud      `json:"s3"`      // nil while locked, or without an S3 backup
 	Ringing  int               `json:"ringing"` // reminders that wait for an answer
 }
 
 func (a *API) State() State {
 	p := a.current.Load()
-	return State{a.profiles.List(), p.id, p.vault.Unlocked(), runtime.GOOS, version, p.vault.Path(), p.vault.Prefs(), p.vault.Envs(),
+	return State{a.profiles.List(), p.id, p.vault.Unlocked(), runtime.GOOS, version, p.vault.Path(), p.vault.HasRecovery(), p.vault.Prefs(), p.vault.Envs(), p.vault.Cloud(),
 		len(a.reminders.ringing(p.id))}
 }
 
@@ -209,7 +212,7 @@ func (a *API) DeleteProfile(password string) error {
 	a.ssh.CloseAll()
 	err := a.profiles.Delete(p.id) // this also locks it
 	if err == nil {
-		a.dropTasks(p.id)
+		a.dropReminders(p.id)
 		a.choose(a.profiles.Last())
 	}
 	a.Lock()
@@ -230,7 +233,7 @@ func (a *API) Unlock(password string) error {
 // the vault is unlocked again.
 func (a *API) Lock() {
 	p := a.current.Load()
-	a.hideTasks(p)
+	a.hideReminders(p)
 	p.vault.Lock()
 	a.forgetConfirmed()
 	a.touch.Cancel()
@@ -254,13 +257,19 @@ func (a *API) Touch() {
 }
 
 func (a *API) ChangePassword(current, next string) error {
-	quick := a.vault().QuickEnabled()
-	if err := a.vault().ChangePassword(current, next); err != nil {
+	v := a.vault()
+	return a.rekeyed(v, func() error { return v.ChangePassword(current, next) })
+}
+
+// rekeyed runs something that gives the vault a new data key, and moves Touch ID to it.
+func (a *API) rekeyed(v *vault.Vault, change func() error) error {
+	quick := v.QuickEnabled()
+	if err := change(); err != nil {
 		return err
 	}
 	if quick {
-		// If this fails, Touch ID is off and the new password still works.
-		_ = a.vault().RenewQuick(a.touch)
+		// If this fails, Touch ID is off and the master password still works.
+		_ = v.RenewQuick(a.touch)
 	}
 	return nil
 }
@@ -366,18 +375,29 @@ type ItemView struct {
 	KeyType        string    `json:"keyType"`
 	KeyFingerprint string    `json:"keyFingerprint"`
 	LastUsedAt     time.Time `json:"lastUsedAt,omitzero"`
+	Expires        time.Time `json:"expires,omitzero"`
+	WarnDays       int       `json:"warnDays"` // from the first reminder to Expires
+	Ringing        bool      `json:"ringing"`  // the window should show its reminder now
 }
 
 func view(i vault.Item) ItemView {
+	var e vault.Expiry
+	if i.Expiry != nil {
+		e = *i.Expiry
+	}
 	return ItemView{i.ID, i.Kind, i.Name, i.Project, i.Env, append([]string{}, i.Tags...), i.URL, i.Host, i.Port, i.Username,
-		i.Has(vault.Password), i.Has(vault.PrivateKey), i.KeyType, i.KeyFingerprint, i.LastUsedAt}
+		i.Has(vault.Password), i.Has(vault.PrivateKey), i.KeyType, i.KeyFingerprint, i.LastUsedAt, e.At, e.Days, false}
 }
 
 func (a *API) List() ([]ItemView, error) {
-	items, err := a.vault().Items()
+	p := a.current.Load()
+	items, err := p.vault.Items()
+	ringing := a.reminders.ringing(p.id)
 	out := make([]ItemView, 0, len(items))
 	for _, i := range items {
-		out = append(out, view(i))
+		w := view(i)
+		w.Ringing = slices.Contains(ringing, i.ID)
+		out = append(out, w)
 	}
 	return out, err
 }
@@ -400,6 +420,9 @@ type ItemInput struct {
 	KeyToken   string   `json:"keyToken"` // from PickKey
 	KeyText    string   `json:"keyText"`  // pasted
 	RemoveKey  bool     `json:"removeKey"`
+
+	Expires  *time.Time `json:"expires"` // only for a variable
+	WarnDays int        `json:"warnDays"`
 }
 
 func (a *API) Save(in ItemInput) (ItemView, error) {
@@ -439,13 +462,18 @@ func (a *API) Save(in ItemInput) (ItemView, error) {
 		if err := a.needValue(in); err != nil {
 			return ItemView{}, err
 		}
+		if in.Expires != nil {
+			it.Expiry = &vault.Expiry{At: *in.Expires, Days: in.WarnDays}
+		}
 	default:
 		return ItemView{}, errors.New("unknown kind of item")
 	}
-	v := a.vault()
+	p := a.current.Load()
+	v := p.vault
 	if err := a.confirmChange(v, it); err != nil {
 		return ItemView{}, err
 	}
+	old, _ := v.Item(in.ID) // empty for a new one
 	saved, err := v.Save(it, secrets)
 	for _, s := range secrets {
 		clear(s)
@@ -454,6 +482,9 @@ func (a *API) Save(in ItemInput) (ItemView, error) {
 		return ItemView{}, err
 	}
 	a.dropPicked(in.KeyToken)
+	if !saved.Expiry.Same(old.Expiry) {
+		a.loadReminders(p, saved.ID, false)
+	}
 	return view(saved), nil
 }
 
@@ -584,7 +615,14 @@ func cleanURL(s string) (string, error) {
 	return u.String(), nil
 }
 
-func (a *API) Delete(id string) error { return a.vault().Delete(id) }
+func (a *API) Delete(id string) error {
+	p := a.current.Load()
+	err := p.vault.Delete(id)
+	if err == nil {
+		a.loadReminders(p, id, false)
+	}
+	return err
+}
 
 func (a *API) OpenURL(id string) error {
 	it, err := a.vault().Item(id)
@@ -626,12 +664,17 @@ func (a *API) CopyPassword(id string) error {
 	if len(b) == 0 {
 		return errors.New("no password is saved here")
 	}
-	if !a.app.Clipboard.SetText(string(b)) {
+	return a.copyForNow(v, string(b))
+}
+
+// copyForNow puts a secret on the clipboard. tick clears it again.
+func (a *API) copyForNow(v *vault.Vault, secret string) error {
+	if !a.app.Clipboard.SetText(secret) {
 		return errors.New("could not use the clipboard")
 	}
-	wait := time.Duration(a.vault().Prefs().ClipboardSeconds) * time.Second
+	wait := time.Duration(v.Prefs().ClipboardSeconds) * time.Second
 	a.mu.Lock()
-	a.clipboard, a.clearAt = string(b), now().Add(wait)
+	a.clipboard, a.clearAt = secret, now().Add(wait)
 	a.mu.Unlock()
 	return nil
 }
@@ -858,7 +901,7 @@ func (a *API) restore(p *opened, name, path string) error {
 	if err := p.vault.Restore(path); err != nil {
 		return err
 	}
-	a.dropTasks(p.id)
+	a.dropReminders(p.id)
 	a.touch.Cancel() // it was waiting to open the vault that is now replaced
 	return nil
 }

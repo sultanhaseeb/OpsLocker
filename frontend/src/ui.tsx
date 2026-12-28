@@ -1,8 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Select } from "./Select";
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // A layout effect closes the dialog while it is still on the page, so the focus goes back to where it was.
+  useLayoutEffect(() => {
     const d = ref.current!;
     d.showModal(); // this moves the focus, so set it afterwards
     d.querySelector<HTMLElement>("[data-focus]")?.focus();
@@ -15,7 +17,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
       onCancel={(e) => (e.preventDefault(), onClose())}
       className={`max-h-[94vh] overflow-y-auto rounded-[10px] border border-line bg-surface p-0 shadow-[0_16px_48px_rgb(20_23_31/0.24)] ${wide ? "w-[600px]" : "w-[480px]"} max-w-[94vw]`}
     >
-      <h2 className="px-6 pt-5 text-[18px] font-semibold leading-[26px]">{title}</h2>
+      <h2 className="break-words px-6 pt-5 text-[18px] font-semibold leading-[26px]">{title}</h2>
       {children}
     </dialog>
   );
@@ -53,6 +55,28 @@ export function Choice<T extends string>({ label, value, options, onChange, wide
           {o.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+const CUSTOM = -1;
+
+/** A choice of minutes or days, with a box for any other number. */
+export function Amount({ label, unit, value, choices, name, max, onChange }: {
+  label: string; unit: "minutes" | "days"; value: string; choices: number[]; name: (n: number) => string; max: number; onChange: (v: string) => void;
+}) {
+  const [custom, setCustom] = useState(!choices.includes(Number(value)));
+  return (
+    <div className="min-w-0">
+      <span className="mb-[6px] block font-medium">{label}</span>
+      <Select label={label} value={custom ? CUSTOM : Number(value)} onChange={(n) => { setCustom(n === CUSTOM); if (n !== CUSTOM) onChange(String(n)); }}
+        options={[...choices.map((n) => ({ value: n, label: name(n) })), { value: CUSTOM, label: "Custom" }]} />
+      {custom && (
+        <label className="mt-2 flex items-center gap-2">
+          <input className="field !w-[92px]" type="number" min={1} max={max} required autoFocus value={value} aria-label={`${label}, in ${unit}`} onChange={(e) => onChange(e.target.value)} />
+          {unit}
+        </label>
+      )}
     </div>
   );
 }

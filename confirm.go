@@ -58,6 +58,7 @@ func (a *API) grant(p *opened, what string) error {
 func (a *API) forgetConfirmed() {
 	a.mu.Lock()
 	clear(a.confirmed)
+	a.recovery = ""
 	a.mu.Unlock()
 }
 

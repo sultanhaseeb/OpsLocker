@@ -9,8 +9,9 @@ import (
 	"github.com/sultanhaseeb/OpsLocker/internal/vault"
 )
 
-// reminders keeps the times of the tasks in memory, so that they still work while
-// the vault is locked. It never holds what a task says.
+// reminders keeps the times of the tasks, and of the variables that expire, in
+// memory, so that they still work while the vault is locked. It never holds what a
+// task says or what a variable is called.
 type reminders struct {
 	mu    sync.Mutex
 	plans map[string][]plan // by profile
@@ -18,9 +19,28 @@ type reminders struct {
 }
 
 type plan struct {
-	task    vault.Task // without its title and note
-	last    time.Time  // reminders up to here are over
-	ringing bool       // shown in the window until the user answers
+	id      string
+	expiry  bool                            // a variable, and not a task
+	next    func(after time.Time) time.Time // zero when there are no more
+	last    time.Time                       // reminders up to here are over
+	ringing bool                            // shown in the window until the user answers
+}
+
+// plansOf makes the plans of an open vault, as they are when it has just been opened.
+func plansOf(tasks []vault.Task, items []vault.Item, now time.Time) []plan {
+	var plans []plan
+	for _, t := range tasks {
+		if !t.Done() {
+			t.Title, t.Note = "", ""
+			plans = append(plans, plan{t.ID, false, t.Next, now, t.Active(now)})
+		}
+	}
+	for _, i := range items {
+		if i.Expiry != nil {
+			plans = append(plans, plan{i.ID, true, i.Expiry.Next, now, i.Expiry.Waiting(now)})
+		}
+	}
+	return plans
 }
 
 func newReminders() *reminders { return &reminders{plans: map[string][]plan{}, out: silent{}} }
@@ -42,26 +62,20 @@ func waitingIDs(profile string) []string {
 	return ids
 }
 
-// set takes over the tasks of an open vault. A task that is new here, or that the
-// user has just changed, starts from now.
-func (r *reminders) set(profile string, tasks []vault.Task, changed string, opening bool, now time.Time) {
+// set takes over the plans of an open vault. One that is new here, or that the user
+// has just changed, starts from now.
+func (r *reminders) set(profile string, plans []plan, changed string, opening bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	old := r.plans[profile]
-	var next []plan
-	for _, t := range tasks {
-		if t.Done() {
-			continue
+	for n := range plans {
+		p := &plans[n]
+		p.ringing = p.ringing && opening
+		if i := slices.IndexFunc(old, func(o plan) bool { return o.id == p.id }); i >= 0 && p.id != changed {
+			p.last, p.ringing = old[i].last, old[i].ringing
 		}
-		p := plan{last: now, ringing: opening && t.Active(now)}
-		if i := slices.IndexFunc(old, func(p plan) bool { return p.task.ID == t.ID }); i >= 0 && t.ID != changed {
-			p = old[i]
-		}
-		t.Title, t.Note = "", ""
-		p.task = t
-		next = append(next, p)
 	}
-	r.plans[profile] = next
+	r.plans[profile] = plans
 }
 
 func (r *reminders) drop(profile string) {
@@ -70,21 +84,21 @@ func (r *reminders) drop(profile string) {
 	r.mu.Unlock()
 }
 
-// fire returns the tasks whose reminder has come, by profile. After a computer
-// has slept, each task gets one reminder and not all that it missed.
-func (r *reminders) fire(now time.Time) map[string][]string {
+// fire returns the plans whose reminder has come, by profile. After a computer has
+// slept, each one gets one reminder and not all that it missed.
+func (r *reminders) fire(now time.Time) map[string][]plan {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	fired := map[string][]string{}
+	fired := map[string][]plan{}
 	for profile, plans := range r.plans {
 		for i := range plans {
 			p := &plans[i]
 			if p.last.After(now) {
 				p.last = now // the clock was set back
 			}
-			if next := p.task.Next(p.last); !next.IsZero() && !next.After(now) {
+			if next := p.next(p.last); !next.IsZero() && !next.After(now) {
 				p.last, p.ringing = now, true
-				fired[profile] = append(fired[profile], p.task.ID)
+				fired[profile] = append(fired[profile], *p)
 			}
 		}
 	}
@@ -97,7 +111,7 @@ func (r *reminders) ringing(profile string) []string {
 	ids := []string{}
 	for _, p := range r.plans[profile] {
 		if p.ringing {
-			ids = append(ids, p.task.ID)
+			ids = append(ids, p.id)
 		}
 	}
 	return ids
@@ -107,29 +121,38 @@ func (r *reminders) quiet(profile, id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := range r.plans[profile] {
-		if r.plans[profile][i].task.ID == id {
+		if r.plans[profile][i].id == id {
 			r.plans[profile][i].ringing = false
 		}
 	}
 }
 
-// upcoming is when to remind about a profile's tasks if the app is closed now.
-func (r *reminders) upcoming(profile string, now time.Time) []time.Time {
+// later is a reminder that macOS shows while the app is closed.
+type later struct {
+	at    time.Time
+	plans []plan // what it is about
+}
+
+// upcoming is what to remind about in a profile if the app is closed now.
+func (r *reminders) upcoming(profile string, now time.Time) []later {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var times []time.Time
+	var all []later
 	for _, p := range r.plans[profile] {
 		at := now
 		for range maxWaitingFor {
-			if at = p.task.Next(at); at.IsZero() {
+			if at = p.next(at); at.IsZero() {
 				break
 			}
-			times = append(times, at)
+			if i := slices.IndexFunc(all, func(l later) bool { return l.at.Equal(at) }); i >= 0 {
+				all[i].plans = append(all[i].plans, p)
+			} else {
+				all = append(all, later{at, []plan{p}})
+			}
 		}
 	}
-	slices.SortFunc(times, time.Time.Compare)
-	times = slices.CompactFunc(times, time.Time.Equal)
-	return times[:min(len(times), maxWaiting)]
+	slices.SortFunc(all, func(a, b later) int { return a.at.Compare(b.at) })
+	return all[:min(len(all), maxWaiting)]
 }
 
 func (r *reminders) profiles() []string {
@@ -142,13 +165,18 @@ func (r *reminders) profiles() []string {
 	return ids
 }
 
-// loadTasks reads the tasks again after the vault was opened or a task changed.
-func (a *API) loadTasks(p *opened, changed string, opening bool) {
+// loadReminders reads the tasks and variables again after the vault was opened or one
+// of them changed.
+func (a *API) loadReminders(p *opened, changed string, opening bool) {
 	tasks, err := p.vault.Tasks()
 	if err != nil {
 		return // it was locked in the meantime
 	}
-	a.reminders.set(p.id, tasks, changed, opening, now())
+	items, err := p.vault.Items()
+	if err != nil {
+		return
+	}
+	a.reminders.set(p.id, plansOf(tasks, items, now()), changed, opening)
 	if opening {
 		a.reminders.out.Remove(waitingIDs(p.id)...) // the app takes over from macOS
 		a.reminders.out.Remove(lockedID(p.id))
@@ -161,60 +189,125 @@ func (a *API) loadTasks(p *opened, changed string, opening bool) {
 func lockedID(profile string) string { return "locked-" + profile }
 
 // remind shows the reminders whose time has come. Only an open vault can say what
-// a task is.
+// they are about.
 func (a *API) remind(now time.Time) {
 	fired := a.reminders.fire(now)
 	if len(fired) == 0 {
 		return
 	}
 	cur := a.current.Load()
-	for profile, ids := range fired {
-		var tasks []vault.Task
-		if profile == cur.id {
-			tasks, _ = cur.vault.Tasks()
-		}
-		if tasks == nil {
-			title, body := a.lockedText(profile, len(ids))
+	for profile, plans := range fired {
+		tasks, err := cur.vault.Tasks()
+		items, err2 := cur.vault.Items()
+		if profile != cur.id || err != nil || err2 != nil {
+			title, body := a.lockedText(profile, plans)
 			a.reminders.out.Show(lockedID(profile), title, body, time.Time{})
 			continue
 		}
+		due := func(id string) bool { return slices.ContainsFunc(plans, func(p plan) bool { return p.id == id }) }
 		for _, t := range tasks {
-			if slices.Contains(ids, t.ID) {
+			if due(t.ID) {
 				a.reminders.out.Show(t.ID, t.Title, dueText(t.Due, now), time.Time{})
 			}
 		}
+		for _, i := range items {
+			if due(i.ID) && i.Expiry != nil {
+				title, body := expiryText(i, cur.vault.Envs(), now)
+				a.reminders.out.Show(i.ID, title, body, time.Time{})
+			}
+		}
 	}
-	a.tasksChanged()
+	a.remindersChanged()
 }
 
-func (a *API) lockedText(profile string, n int) (title, body string) {
-	title = "You have a task to do"
-	if n > 1 {
+func (a *API) lockedText(profile string, plans []plan) (title, body string) {
+	n, expiring := len(plans), 0
+	for _, p := range plans {
+		if p.expiry {
+			expiring++
+		}
+	}
+	switch {
+	case expiring == 0 && n == 1:
+		title = "You have a task to do"
+	case expiring == 0:
 		title = fmt.Sprintf("You have %d tasks to do", n)
+	case expiring == n && n == 1:
+		title = "You have a variable to renew"
+	case expiring == n:
+		title = fmt.Sprintf("You have %d variables to renew", n)
+	default:
+		title = fmt.Sprintf("You have %d reminders", n)
+	}
+	see := "it"
+	if n > 1 {
+		see = "them"
 	}
 	all := a.profiles.List()
 	for _, p := range all {
 		if p.ID == profile && len(all) > 1 {
-			return title, fmt.Sprintf("Unlock %s in OpsLocker to see it.", p.Name)
+			return title, fmt.Sprintf("Unlock %s in OpsLocker to see %s.", p.Name, see)
 		}
 	}
-	return title, "Unlock OpsLocker to see it."
+	return title, "Unlock OpsLocker to see " + see + "."
+}
+
+// clock is a time of day, with the date when that is not today.
+func clock(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+	if t.Format(time.DateOnly) == now.Format(time.DateOnly) {
+		return t.Format("15:04")
+	}
+	return t.Format("Mon 2 Jan") + " at " + t.Format("15:04")
 }
 
 func dueText(due, now time.Time) string {
-	due, now = due.Local(), now.Local()
-	at := due.Format("15:04")
-	if due.Format(time.DateOnly) != now.Format(time.DateOnly) {
-		at = due.Format("Mon 2 Jan") + " at " + at
-	}
+	at := clock(due, now)
 	if due.After(now) {
 		return "Due " + at
 	}
 	return "Was due " + at
 }
 
-// hideTasks takes away the messages that say what a task is.
-func (a *API) hideTasks(p *opened) { a.reminders.out.Remove(a.reminders.ringing(p.id)...) }
+// expiryText names the variable, and where it belongs because the same name is often
+// used in several places.
+func expiryText(i vault.Item, envs []vault.Env, now time.Time) (title, body string) {
+	body = "Expires "
+	switch at := i.Expiry.At; {
+	case !at.After(now):
+		title, body = "has expired", "Expired "
+	case daysTo(at, now) == 0:
+		title = "expires today"
+	case daysTo(at, now) == 1:
+		title = "expires tomorrow"
+	default:
+		title = fmt.Sprintf("expires in %d days", daysTo(at, now))
+	}
+	body += clock(i.Expiry.At, now)
+	place := i.Project
+	if n := slices.IndexFunc(envs, func(e vault.Env) bool { return e.ID == i.Env }); n >= 0 {
+		if place != "" {
+			place += ", "
+		}
+		place += envs[n].Name
+	}
+	if place != "" {
+		body = place + ". " + body
+	}
+	return i.Name + " " + title, body
+}
+
+// daysTo counts midnights, so tomorrow is 1 at any time today.
+func daysTo(t, now time.Time) int {
+	day := func(t time.Time) time.Time {
+		y, m, d := t.Local().Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+	return int(day(t).Sub(day(now)) / (24 * time.Hour))
+}
+
+// hideReminders takes away the messages that say what they are about.
+func (a *API) hideReminders(p *opened) { a.reminders.out.Remove(a.reminders.ringing(p.id)...) }
 
 // handOver leaves the next reminders with macOS when the app closes.
 func (a *API) handOver() {
@@ -223,19 +316,19 @@ func (a *API) handOver() {
 	}
 	for _, profile := range a.reminders.profiles() {
 		a.reminders.out.Remove(waitingIDs(profile)...)
-		title, body := a.lockedText(profile, 1)
-		for n, at := range a.reminders.upcoming(profile, now()) {
-			a.reminders.out.Show(waitingID(profile, n), title, body, at)
+		for n, l := range a.reminders.upcoming(profile, now()) {
+			title, body := a.lockedText(profile, l.plans)
+			a.reminders.out.Show(waitingID(profile, n), title, body, l.at)
 		}
 	}
 }
 
-func (a *API) dropTasks(profile string) {
+func (a *API) dropReminders(profile string) {
 	a.reminders.drop(profile)
 	a.reminders.out.Remove(append(waitingIDs(profile), lockedID(profile))...)
 }
 
-func (a *API) tasksChanged() {
+func (a *API) remindersChanged() {
 	if a.app != nil {
 		a.app.Event.Emit("tasks")
 	}
@@ -262,7 +355,7 @@ func (a *API) SaveTask(t vault.Task) error {
 	p := a.current.Load()
 	saved, err := p.vault.SaveTask(t)
 	if err == nil {
-		a.loadTasks(p, saved.ID, false)
+		a.loadReminders(p, saved.ID, false)
 	}
 	return err
 }
@@ -271,7 +364,7 @@ func (a *API) FinishTask(id string, done bool) error {
 	p := a.current.Load()
 	err := p.vault.FinishTask(id, done)
 	if err == nil {
-		a.loadTasks(p, id, false)
+		a.loadReminders(p, id, false)
 	}
 	return err
 }
@@ -281,7 +374,7 @@ func (a *API) SnoozeTask(id string, minutes int) error {
 	p := a.current.Load()
 	err := p.vault.SnoozeTask(id, minutes)
 	if err == nil {
-		a.loadTasks(p, id, false)
+		a.loadReminders(p, id, false)
 	}
 	return err
 }
@@ -290,7 +383,7 @@ func (a *API) DeleteTask(id string) error {
 	p := a.current.Load()
 	err := p.vault.DeleteTask(id)
 	if err == nil {
-		a.loadTasks(p, id, false)
+		a.loadReminders(p, id, false)
 	}
 	return err
 }
@@ -300,6 +393,17 @@ func (a *API) HideTask(id string) error {
 	p := a.current.Load()
 	if !p.vault.Unlocked() {
 		return vault.ErrLocked
+	}
+	a.reminders.quiet(p.id, id)
+	a.reminders.out.Remove(id)
+	return nil
+}
+
+// HideExpiry closes the reminder about a variable. The next one still comes.
+func (a *API) HideExpiry(id string) error {
+	p := a.current.Load()
+	if err := p.vault.SeeExpiry(id); err != nil {
+		return err
 	}
 	a.reminders.quiet(p.id, id)
 	a.reminders.out.Remove(id)

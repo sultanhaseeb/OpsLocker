@@ -1,7 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, message, type AppState, type Prefs, type TouchID } from "./api";
 import { EnvSettings } from "./envs";
+import { S3Problem, S3Setup } from "./s3";
 import { Select } from "./Select";
+import { useNow, whenInside } from "./time";
+import { RecoveryDialog } from "./recovery";
 import { Choice, Dialog, Field, Footer, Problem } from "./ui";
 import { getTheme, setTheme, type Theme } from "./theme";
 
@@ -10,7 +13,7 @@ const reveal = (f: HTMLFormElement | null) => f?.scrollIntoView({ block: "end" }
 
 export function Settings({ state, profile, count, onClose, onChanged, onDeleted, say }: {
   state: AppState; profile: string; count: (env: string) => number;
-  onClose: () => void; onChanged: () => Promise<void>; onDeleted: () => void; say: (t: string) => void;
+  onClose: () => void; onChanged: () => Promise<void>; onDeleted: () => void; say: (t: string, more?: { stay?: boolean }) => void;
 }) {
   const [name, setName] = useState(profile);
   const [deleting, setDeleting] = useState(false);
@@ -22,6 +25,11 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  const [cloud, setCloud] = useState(false); // choosing a bucket
+  const [sending, setSending] = useState(false);
+  const [cloudProblem, setCloudProblem] = useState("");
+  const now = useNow();
   const [touch, setTouch] = useState<TouchID | null>(null);
   const asking = state.prefs.confirm === "on";
   const checkTouch = () => api.touchID().then(setTouch, () => {});
@@ -41,6 +49,12 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
     e.preventDefault();
     void attempt(async () => { await api.deleteProfile(confirm); onDeleted(); });
   };
+  async function backUp() {
+    setSending(true);
+    setCloudProblem("");
+    try { await api.backupS3(); await onChanged(); } catch (e) { setCloudProblem(message(e)); }
+    setSending(false);
+  }
   const change = (e: FormEvent) => {
     e.preventDefault();
     if (next !== repeat) return setProblem("The two new passwords are different.");
@@ -51,7 +65,7 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
       const now = await api.touchID();
       const off = touch?.enabled && !now.enabled;
       setTouch(now);
-      say(`Master password changed. Older backups still open with the old one.${off ? " Touch ID is off; turn it on again in Settings." : ""}`);
+      say(`Master password changed. Older backups still open with the old one.${state.recovery ? " Your recovery key stays the same." : ""}${off ? " Touch ID is off; turn it on again in Settings." : ""}`);
     });
   };
 
@@ -107,6 +121,14 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
           </div>
         </div>
         <div>
+          <span className="mb-[6px] block font-medium">Recovery key</span>
+          <p className="mb-2 text-soft">
+            {state.recovery ? "Your recovery key opens this profile if you forget your master password. If you lost the key, or someone saw it, make a new one."
+              : "It opens this profile if you forget your master password. Without one, a forgotten password means that everything here is lost."}
+          </p>
+          <button className="btn" disabled={busy} onClick={() => setRecovery(true)}>{state.recovery ? "Make a new key" : "Make a recovery key"}</button>
+        </div>
+        <div>
           <span className="mb-[6px] block font-medium">Appearance</span>
           <Choice label="Appearance" value={theme} onChange={(t) => { choose(t); setTheme(t); }}
             options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
@@ -114,11 +136,26 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
         <div>
           <span className="mb-[6px] block font-medium">Backup</span>
           <p className="mb-2 text-soft">
-            OpsLocker keeps a copy for each of the last 7 days you used it, but on this computer. Save one to another disk as well. Backups stay encrypted.
+            OpsLocker keeps a copy for each of the last 7 days you used it, but on this computer. Save one somewhere else as well, such as a USB stick or cloud storage. Backups stay encrypted.
           </p>
           <button className="btn" disabled={busy} onClick={() => attempt(async () => { const p = await api.exportBackup(); if (p) say(`Backup saved to ${p}`); })}>
             Save a backup
           </button>
+        </div>
+        <div>
+          <span className="mb-[6px] block font-medium">Backup to S3</span>
+          <p className="mb-2 break-words text-soft">
+            {!state.s3 ? "Save an encrypted copy of this profile in your own AWS bucket, through the AWS CLI."
+              : `Bucket ${state.s3.bucket}. ${state.s3.savedAt ? `Last backup ${whenInside(new Date(state.s3.savedAt), now)}.` : "No backup yet."}`}
+          </p>
+          {state.s3 ? (
+            <div className="flex flex-wrap gap-2">
+              <button className="btn" disabled={busy || sending} onClick={() => void backUp()}>{sending ? "Backing up…" : "Back up now"}</button>
+              <button className="btn btn-quiet" disabled={sending} onClick={() => setCloud(true)}>Change</button>
+              <button className="btn btn-quiet" disabled={sending} onClick={() => attempt(async () => { await api.stopS3(); setCloudProblem(""); await onChanged(); })}>Turn off</button>
+            </div>
+          ) : <button className="btn" disabled={busy} onClick={() => setCloud(true)}>Set up S3 backup</button>}
+          {cloudProblem && state.s3 && <div className="mt-3"><S3Problem profile={state.s3.profile} onSignedIn={() => void backUp()}>{cloudProblem}</S3Problem></div>}
         </div>
         {changing ? (
           <form ref={reveal} onSubmit={change} className="space-y-3 border-t border-line pt-4">
@@ -151,6 +188,10 @@ export function Settings({ state, profile, count, onClose, onChanged, onDeleted,
         <p className="selectable min-w-0 flex-1 break-all text-[13px] leading-[18px] text-soft">OpsLocker {state.version}<br />{state.path}</p>
         <button className="btn btn-main" onClick={onClose}>Done</button>
       </Footer>
+      {cloud && <S3Setup profile={profile} now={state.s3} onClose={() => { setCloud(false); void onChanged(); }}
+        onSaved={() => { setCloud(false); setCloudProblem(""); void onChanged(); }} />}
+      {recovery && <RecoveryDialog profile={profile} has={state.recovery} seconds={state.prefs.clipboardSeconds} onClose={() => setRecovery(false)}
+        onSaved={(text) => { setRecovery(false); void checkTouch(); void onChanged(); onClose(); say(text, { stay: true }); }} />}
     </Dialog>
   );
 }

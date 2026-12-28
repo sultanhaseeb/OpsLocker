@@ -1,61 +1,28 @@
 import { Bell, Check, Pencil, Undo2, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, message, type Task } from "./api";
-import { Select } from "./Select";
-import { Dialog, Field, Footer, Problem } from "./ui";
-
-const MINUTE = 60_000;
-const DAY = 24 * 60;
-
-/** The time now, renewed often enough for "in 5 minutes" to stay true. */
-function useNow(): Date {
-  const [now, set] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => set(new Date()), 10_000);
-    return () => clearInterval(t);
-  }, []);
-  return now;
-}
-
-const span = (minutes: number): string => {
-  for (const [size, name] of [[DAY, "day"], [60, "hour"]] as const) {
-    if (minutes >= size && minutes % size === 0) return `${minutes / size} ${name}${minutes === size ? "" : "s"}`;
-  }
-  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
-};
-
-const clock = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-const daysFrom = (now: Date, d: Date) => Math.round((midnight(d) - midnight(now)) / (DAY * MINUTE));
-
-/** Such as "Today at 09:00" or "Mon 28 Dec at 09:00". */
-function when(d: Date, now: Date): string {
-  const days = daysFrom(now, d);
-  const day = days === 0 ? "Today" : days === 1 ? "Tomorrow" : days === -1 ? "Yesterday"
-    : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
-  return `${day} at ${clock(d)}`;
-}
-
-/** Such as "in 25 minutes" or "2 hours late". Whole units are enough here. */
-function away(d: Date, now: Date): string {
-  const minutes = Math.round((d.getTime() - now.getTime()) / MINUTE);
-  const n = Math.abs(minutes);
-  if (n === 0) return "now";
-  const text = span(n < 60 ? n : n < DAY ? Math.floor(n / 60) * 60 : Math.floor(n / DAY) * DAY);
-  return minutes > 0 ? `in ${text}` : `${text} late`;
-}
+import { api, message, type Item, type Task } from "./api";
+import { Expiring } from "./expiry";
+import { away, boxes, clock, DAY, daysFrom, MINUTE, span, useNow, when, whenInside } from "./time";
+import { Amount, Dialog, Field, Footer, Problem } from "./ui";
 
 const plan = (t: Pick<Task, "before" | "every">) =>
   `${t.before ? `${span(t.before)} before` : "When it is due"}${t.every ? `, then every ${span(t.every)}` : t.before ? ", and when it is due" : ""}`;
 
 const byDue = (a: Task, b: Task) => a.due.localeCompare(b.due) || a.title.localeCompare(b.title);
 
+/** Until when the reminders of a task are put off, if they are. */
+function putOff(t: Task, now: Date): string {
+  const d = t.snoozed ? new Date(t.snoozed) : null;
+  return !d || d <= now ? "" : daysFrom(now, d) ? whenInside(d, now) : clock(d);
+}
+
 /** The reminders that wait for an answer. They never take the focus, because the
     user may be typing in a terminal. */
-export function Reminders({ tasks, act }: { tasks: Task[]; act: (fn: () => Promise<void>) => void }) {
+export function Reminders({ tasks, items, act, onEdit }: { tasks: Task[]; items: Item[]; act: (fn: () => Promise<void>) => void; onEdit: (i: Item) => void }) {
   const now = useNow();
   const ringing = tasks.filter((t) => t.ringing && !t.doneAt).sort(byDue);
-  if (!ringing.length) return null;
+  const expiring = items.filter((i) => i.ringing && i.expires).sort((a, b) => a.expires!.localeCompare(b.expires!));
+  if (!ringing.length && !expiring.length) return null;
   return (
     <section aria-label="Reminders" className="pointer-events-none fixed bottom-0 right-0 z-20 flex max-h-[85vh] w-[388px] max-w-full flex-col gap-3 overflow-y-auto p-5">
       {ringing.map((t) => {
@@ -83,12 +50,13 @@ export function Reminders({ tasks, act }: { tasks: Task[]; act: (fn: () => Promi
           </div>
         );
       })}
+      {expiring.map((i) => <Expiring key={i.id} item={i} now={now} act={act} onEdit={() => onEdit(i)} />)}
     </section>
   );
 }
 
-export function TasksPage({ tasks, mac, act, onAdd, onEdit }: {
-  tasks: Task[]; mac: boolean; act: (fn: () => Promise<void>) => void; onAdd: () => void; onEdit: (t: Task) => void;
+export function TasksPage({ tasks, mac, act, onAdd, onOpen, onEdit }: {
+  tasks: Task[]; mac: boolean; act: (fn: () => Promise<void>) => void; onAdd: () => void; onOpen: (t: Task) => void; onEdit: (t: Task) => void;
 }) {
   const now = useNow();
   const [allowed, setAllowed] = useState(true);
@@ -137,7 +105,7 @@ export function TasksPage({ tasks, mac, act, onAdd, onEdit }: {
           <section key={g.name} className="mb-6">
             <h2 className="mb-[10px] text-[16px] font-semibold leading-6">{g.name}</h2>
             <ul className="overflow-hidden rounded-[8px] border border-line" aria-label={g.name}>
-              {g.tasks.map((t) => <Row key={t.id} task={t} now={now} act={act} onEdit={() => onEdit(t)} />)}
+              {g.tasks.map((t) => <Row key={t.id} task={t} now={now} act={act} onOpen={() => onOpen(t)} onEdit={() => onEdit(t)} />)}
             </ul>
           </section>
         ))}
@@ -146,26 +114,28 @@ export function TasksPage({ tasks, mac, act, onAdd, onEdit }: {
   );
 }
 
-function Row({ task: t, now, act, onEdit }: { task: Task; now: Date; act: (fn: () => Promise<void>) => void; onEdit: () => void }) {
+function Row({ task: t, now, act, onOpen, onEdit }: { task: Task; now: Date; act: (fn: () => Promise<void>) => void; onOpen: () => void; onEdit: () => void }) {
   const due = new Date(t.due);
   const done = !!t.doneAt;
   const late = !done && due < now;
-  const snoozed = t.snoozed && new Date(t.snoozed) > now ? new Date(t.snoozed) : null;
+  const snoozed = putOff(t, now);
   return (
-    <li className="group flex min-h-14 items-center gap-3 px-4 py-2 hover:bg-hover [&:not(:last-child)]:border-b [&:not(:last-child)]:border-line">
+    <li className="group relative flex min-h-14 items-center gap-3 px-4 py-2 hover:bg-hover [&:not(:last-child)]:border-b [&:not(:last-child)]:border-line">
       <div className="min-w-0 flex-1">
-        <p className={`truncate font-medium ${done ? "text-soft line-through" : ""}`} title={t.title}>{t.title}</p>
+        {/* The button covers the whole row, below the other buttons. */}
+        <button type="button" title={t.title} aria-label={`Show ${t.title}`} onClick={onOpen}
+          className={`block w-full truncate text-left font-medium after:absolute after:inset-0 focus-visible:!outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-link ${done ? "text-soft line-through" : ""}`}>{t.title}</button>
         {t.note && <p className="truncate text-[13px] leading-[18px] text-soft" title={t.note}>{t.note}</p>}
       </div>
       <div className="w-[264px] shrink-0 max-[960px]:w-[180px]">
-        {done ? <p className="text-soft">Done {when(new Date(t.doneAt!), now).replace(/^(Today|Yesterday)/, (x) => x.toLowerCase())}</p> : (
+        {done ? <p className="text-soft">Done {whenInside(new Date(t.doneAt!), now)}</p> : (
           <>
             <p className={`truncate ${late ? "text-danger" : ""}`}>{when(due, now)}{late && `, ${away(due, now)}`}</p>
-            <p className="truncate text-[13px] leading-[18px] text-soft" title={plan(t)}>{snoozed ? `Put off until ${daysFrom(now, snoozed) ? when(snoozed, now).replace(/^T/, "t") : clock(snoozed)}` : plan(t)}</p>
+            <p className="truncate text-[13px] leading-[18px] text-soft" title={plan(t)}>{snoozed ? `Put off until ${snoozed}` : plan(t)}</p>
           </>
         )}
       </div>
-      <div className="flex shrink-0 items-center justify-end gap-1">
+      <div className="relative z-[1] flex shrink-0 items-center justify-end gap-1">
         {done ? (
           <>
             <button type="button" className="btn btn-quiet" onClick={() => act(() => api.deleteTask(t.id))} aria-label={`Delete ${t.title}`}>Delete</button>
@@ -182,26 +152,36 @@ function Row({ task: t, now, act, onEdit }: { task: Task; now: Date; act: (fn: (
   );
 }
 
-const two = (n: number) => String(n).padStart(2, "0");
-const CUSTOM = -1;
-
-/** A choice of minutes, with a box for any other number. */
-function Minutes({ label, value, choices, name, max, onChange }: {
-  label: string; value: string; choices: number[]; name: (n: number) => string; max: number; onChange: (v: string) => void;
-}) {
-  const [custom, setCustom] = useState(!choices.includes(Number(value)));
+/** All the details of a task, to read. */
+export function TaskView({ task: t, act, onClose, onEdit }: { task: Task; act: (fn: () => Promise<void>) => void; onClose: () => void; onEdit: () => void }) {
+  const now = useNow();
+  const due = new Date(t.due);
+  const done = !!t.doneAt;
+  const late = !done && due < now;
+  const snoozed = putOff(t, now);
+  const finish = (yes: boolean) => { onClose(); act(() => api.finishTask(t.id, yes)); };
   return (
-    <div className="min-w-0">
-      <span className="mb-[6px] block font-medium">{label}</span>
-      <Select label={label} value={custom ? CUSTOM : Number(value)} onChange={(n) => { setCustom(n === CUSTOM); if (n !== CUSTOM) onChange(String(n)); }}
-        options={[...choices.map((n) => ({ value: n, label: name(n) })), { value: CUSTOM, label: "Custom" }]} />
-      {custom && (
-        <label className="mt-2 flex items-center gap-2">
-          <input className="field !w-[92px]" type="number" min={1} max={max} required autoFocus value={value} aria-label={`${label}, in minutes`} onChange={(e) => onChange(e.target.value)} />
-          minutes
-        </label>
-      )}
-    </div>
+    <Dialog title={t.title} onClose={onClose}>
+      {/* The focus is on the first line and not on a button, or a long note would open at its end. */}
+      <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-4 gap-y-3 px-6 pb-6 pt-4 [&>dt]:text-soft">
+        <dt>Due</dt>
+        <dd data-focus tabIndex={-1} className={`!outline-none ${late ? "text-danger" : ""}`}>{when(due, now)}{!done && `, ${away(due, now)}`}</dd>
+        {done ? <><dt>Done</dt><dd>{when(new Date(t.doneAt!), now)}</dd></> : (
+          <><dt>Reminders</dt><dd>{plan(t)}{snoozed && <span className="block text-soft">Put off until {snoozed}</span>}</dd></>
+        )}
+        <dt>Note</dt>
+        <dd className={t.note ? "selectable whitespace-pre-wrap break-words" : "text-soft"}>{t.note || "No note"}</dd>
+      </dl>
+      <Footer>
+        <button type="button" className="btn mr-auto !h-[38px]" onClick={onClose}>Close</button>
+        {done ? <button type="button" className="btn !h-[38px]" onClick={() => finish(false)}><Undo2 size={15} aria-hidden="true" />Not done</button> : (
+          <>
+            <button type="button" className="btn !h-[38px]" onClick={onEdit}><Pencil size={15} strokeWidth={1.7} aria-hidden="true" />Edit</button>
+            <button type="button" className="btn btn-main" onClick={() => finish(true)}><Check size={15} aria-hidden="true" />Done</button>
+          </>
+        )}
+      </Footer>
+    </Dialog>
   );
 }
 
@@ -213,8 +193,8 @@ export function TaskForm({ task, onClose, onSaved }: { task: Task | null; onClos
   });
   const [title, setTitle] = useState(task?.title ?? "");
   const [note, setNote] = useState(task?.note ?? "");
-  const [date, setDate] = useState(`${first.getFullYear()}-${two(first.getMonth() + 1)}-${two(first.getDate())}`);
-  const [time, setTime] = useState(`${two(first.getHours())}:${two(first.getMinutes())}`);
+  const [date, setDate] = useState(boxes(first).date);
+  const [time, setTime] = useState(boxes(first).time);
   const [before, setBefore] = useState(String(task?.before ?? 30));
   const [every, setEvery] = useState(String(task?.every ?? 15));
   const [busy, setBusy] = useState(false);
@@ -226,7 +206,7 @@ export function TaskForm({ task, onClose, onSaved }: { task: Task | null; onClos
   const start = valid ? new Date(due.getTime() - Number(before) * MINUTE) : null;
   const summary = !start || Number.isNaN(start.getTime()) ? ""
     : due <= now ? "That time has passed."
-    : `First reminder ${start <= now ? "soon" : when(start, now).replace(/^T/, "t")}${Number(every) ? `, then every ${span(Number(every))} until you mark it as done` : Number(before) ? ", and again when it is due" : ""}.`;
+    : `First reminder ${start <= now ? "soon" : whenInside(start, now)}${Number(every) ? `, then every ${span(Number(every))} until you mark it as done` : Number(before) ? ", and again when it is due" : ""}.`;
 
   async function attempt(fn: () => Promise<void>, done: string) {
     setProblem("");
@@ -250,8 +230,8 @@ export function TaskForm({ task, onClose, onSaved }: { task: Task | null; onClos
           </div>
           <div>
             <div className="grid grid-cols-2 gap-4">
-              <Minutes label="First reminder" value={before} choices={[0, 5, 10, 15, 30, 60, DAY]} name={(n) => (n ? `${span(n)} before` : "When it is due")} max={7 * DAY} onChange={setBefore} />
-              <Minutes label="Repeat until done" value={every} choices={[0, 5, 10, 15, 30, 60]} name={(n) => (n ? `Every ${span(n)}` : "Don't repeat")} max={DAY} onChange={setEvery} />
+              <Amount unit="minutes" label="First reminder" value={before} choices={[0, 5, 10, 15, 30, 60, DAY]} name={(n) => (n ? `${span(n)} before` : "When it is due")} max={7 * DAY} onChange={setBefore} />
+              <Amount unit="minutes" label="Repeat until done" value={every} choices={[0, 5, 10, 15, 30, 60]} name={(n) => (n ? `Every ${span(n)}` : "Don't repeat")} max={DAY} onChange={setEvery} />
             </div>
             {summary && <p role="status" className="mt-2 text-[13px] text-soft">{summary}</p>}
           </div>

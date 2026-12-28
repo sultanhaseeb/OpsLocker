@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { api, message, type Item, type ItemInput, type Kind, type PickedKey } from "./api";
 import { EnvChoice } from "./envs";
+import { expiresAt, ExpiryFields, firstExpiry } from "./expiry";
 import { TagInput, withText } from "./tags";
 import { Choice, Dialog, Field, Footer, Problem } from "./ui";
 
@@ -20,6 +21,7 @@ export function ItemForm({ item, start, project, projects, known, onEnvs, onClos
   const [tagText, setTagText] = useState(""); // typed, but not a tag yet
   const [password, setPassword] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
+  const [expiry, setExpiry] = useState(() => firstExpiry(item));
   const [picked, setPicked] = useState<PickedKey | null>(null);
   const [pasting, setPasting] = useState(false);
   const [keyText, setKeyText] = useState("");
@@ -50,10 +52,13 @@ export function ItemForm({ item, start, project, projects, known, onEnvs, onClos
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    const expires = kind === "variable" && expiry.on ? expiresAt(expiry) : null;
+    if (expires && Number.isNaN(expires.getTime())) return setProblem("Choose the date and time when it expires.");
     void attempt(async () => {
       const input: ItemInput = {
         ...f, tags: withText(tags, tagText), id: item?.id ?? "", kind, port: Number(f.port) || 0, password, passphrase,
         keyToken: picked?.token ?? "", keyText: pasting ? keyText : "", removeKey,
+        expires: expires?.toISOString() ?? null, warnDays: expires ? Number(expiry.warn) : 0,
       };
       onSaved(await api.save(input), picked?.path ?? "");
     });
@@ -162,6 +167,7 @@ export function ItemForm({ item, start, project, projects, known, onEnvs, onClos
               {savedPassword && kind !== "variable" && <button type="button" className="btn !h-[38px]" onClick={() => setPassword("")}>Remove</button>}
             </div>
           </Field>
+          {kind === "variable" && <ExpiryFields value={expiry} onChange={setExpiry} />}
           <Problem>{problem}</Problem>
         </div>
 

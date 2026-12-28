@@ -7,11 +7,12 @@ import { HostQuestion } from "./HostQuestion";
 import { ItemForm } from "./ItemForm";
 import { ItemRow } from "./ItemRow";
 import { LockScreen } from "./LockScreen";
+import { RecoveryDialog } from "./recovery";
 import { addSession, keepSessions, pump, removeSession, useSessions } from "./sessions";
 import { Select } from "./Select";
 import { Settings } from "./Settings";
 import { TagFilter } from "./tags";
-import { Reminders, TaskForm, TasksPage } from "./tasks";
+import { Reminders, TaskForm, TasksPage, TaskView } from "./tasks";
 import { TerminalView } from "./TerminalView";
 import { Choice, Logo } from "./ui";
 
@@ -24,6 +25,7 @@ export function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskForm, setTaskForm] = useState<{ task: Task | null } | null>(null);
+  const [shown, setShown] = useState(""); // the ID of the task to read
   const [project, setProject] = useState(EVERYTHING);
   const [kind, setKind] = useState<Kind | "any">("any");
   const [env, setEnv] = useState("any");
@@ -32,6 +34,7 @@ export function App() {
   const [wanted, setView] = useState(""); // a session's ID, TASKS, or empty for the list
   const [form, setForm] = useState<{ item: Item | null } | null>(null);
   const [settings, setSettings] = useState(false);
+  const [offer, setOffer] = useState(false); // of a recovery key, for a new profile
   const [question, setQuestion] = useState<{ item: Item; q: ConnectResult } | null>(null);
   const [connecting, setConnecting] = useState<string[]>([]);
   const [note, setNote] = useState<{ text: string; bad?: boolean; stay?: boolean } | null>(null);
@@ -59,7 +62,7 @@ export function App() {
     void pump();
     const off = api.onLocked(() => {
       // Leave nothing from the vault on the page.
-      setItems([]); setTasks([]); setTaskForm(null); setForm(null); setSettings(false); setQuestion(null); setNote(null); setQuery("");
+      setItems([]); setTasks([]); setTaskForm(null); setShown(""); setForm(null); setSettings(false); setOffer(false); setQuestion(null); setNote(null); setQuery("");
       setProject(EVERYTHING); setKind("any"); setEnv("any"); setTags([]);
       void refresh();
     });
@@ -77,6 +80,7 @@ export function App() {
 
   const unlocked = !!state?.unlocked;
   const envs = state?.envs ?? none;
+  const reading = tasks.find((t) => t.id === shown);
   const profile = state?.profiles.find((p) => p.id === state.profile);
   const mac = state?.platform === "darwin";
 
@@ -156,7 +160,11 @@ export function App() {
   if (!state) return null;
   return (
     <Envs.Provider value={envs}>
-      {!unlocked && <LockScreen key={state.profile} state={state} terminals={sessions.filter((s) => !s.ended)} onOpen={refresh} onRefresh={refresh} onNote={(t) => say(t, { bad: true })} />}
+      {!unlocked && <LockScreen key={state.profile} state={state} terminals={sessions.filter((s) => !s.ended)} onOpen={(how) => {
+        if (how === "created") setOffer(true);
+        if (how === "recovered") say("Your new master password is set. The recovery key stays the same.");
+        void refresh();
+      }} onRefresh={refresh} onNote={(t) => say(t, { bad: true })} />}
       {/* Terminals stay alive behind the lock screen, but hidden and out of reach. */}
       <div className={unlocked ? "flex h-full" : "hidden"} inert={!unlocked}>
         <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-side">
@@ -276,7 +284,7 @@ export function App() {
           </div>
           {view === TASKS && (
             <div className="absolute inset-0 flex flex-col bg-surface">
-              <TasksPage tasks={tasks} mac={mac} act={act} onAdd={() => setTaskForm({ task: null })} onEdit={(task) => setTaskForm({ task })} />
+              <TasksPage tasks={tasks} mac={mac} act={act} onAdd={() => setTaskForm({ task: null })} onOpen={(t) => setShown(t.id)} onEdit={(task) => setTaskForm({ task })} />
             </div>
           )}
           {sessions.map((s) => (
@@ -292,7 +300,8 @@ export function App() {
           )}
         </main>
 
-        <Reminders tasks={tasks} act={act} />
+        <Reminders tasks={tasks} items={items} act={act} onEdit={(item) => setForm({ item })} />
+        {reading && <TaskView task={reading} act={act} onClose={() => setShown("")} onEdit={() => { setShown(""); setTaskForm({ task: reading }); }} />}
         {taskForm && <TaskForm key={taskForm.task?.id ?? "new"} task={taskForm.task} onClose={() => setTaskForm(null)} onSaved={(text) => {
           setTaskForm(null);
           void refresh();
@@ -306,10 +315,13 @@ export function App() {
             onSaved={(i, keyPath) => {
               setForm(null);
               void refresh();
+              if (i.expires && mac) void api.askNotifications().catch(() => {});
               if (keyPath) say(`Saved. The original key at ${keyPath} is still unprotected. Test the connection to ${i.name}, then delete that file.`, { stay: true });
               else say("Saved.");
             }} />
         )}
+        {offer && unlocked && <RecoveryDialog first profile={profile?.name ?? ""} has={state.recovery} seconds={state.prefs.clipboardSeconds} onClose={() => setOffer(false)}
+          onSaved={(text) => { setOffer(false); void refresh(); say(text, { stay: true }); }} />}
         {settings && <Settings state={state} profile={profile?.name ?? ""} count={(id) => items.filter((i) => i.env === id).length} onClose={() => setSettings(false)} onChanged={refresh} say={say}
           onDeleted={() => { keepSessions(""); void refresh(); }} />}
         {question && (

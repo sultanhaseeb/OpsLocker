@@ -26,6 +26,8 @@ var (
 	ErrLocked   = errors.New("the vault is locked")
 	ErrNotFound = errors.New("that item no longer exists")
 	ErrExists   = errors.New("a vault already exists on this computer")
+
+	errMasterPassword = errors.New("the master password is wrong")
 )
 
 // Item is what is stored. Secret fields are sealed and never leave this
@@ -44,6 +46,8 @@ type Item struct {
 
 	KeyType        string `json:"keyType,omitempty"`
 	KeyFingerprint string `json:"keyFingerprint,omitempty"`
+
+	Expiry *Expiry `json:"expiry,omitempty"` // only a variable has one
 
 	Secrets map[string]sealed `json:"secrets,omitempty"`
 
@@ -105,6 +109,9 @@ type body struct {
 	Prefs Prefs              `json:"prefs"`
 	Envs  []Env              `json:"envs"` // nil only in vaults from before it existed
 	Tasks []Task             `json:"tasks,omitempty"`
+
+	Recovery []byte `json:"recovery,omitempty"` // the public half of the recovery key
+	Cloud    *Cloud `json:"cloud,omitempty"`
 }
 
 // Vault is safe for use from several goroutines.
@@ -264,6 +271,10 @@ func (v *Vault) lock() {
 func (v *Vault) CheckPassword(password string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.checkPassword(password)
+}
+
+func (v *Vault) checkPassword(password string) error {
 	if v.body == nil {
 		return ErrLocked
 	}
@@ -271,7 +282,7 @@ func (v *Vault) CheckPassword(password string) error {
 	defer wipe(kek)
 	check, err := v.wrapped.open(kek, v.kdf.aad())
 	if err != nil {
-		return errors.New("the master password is wrong")
+		return errMasterPassword
 	}
 	wipe(check)
 	return nil
@@ -316,21 +327,23 @@ func (v *Vault) ChangePassword(old, next string) error {
 	if err := checkNewPassword(next); err != nil {
 		return err
 	}
-	kek := v.kdf.derive(old)
-	defer wipe(kek)
-	check, err := v.wrapped.open(kek, v.kdf.aad())
-	if err != nil {
+	if err := v.checkPassword(old); errors.Is(err, errMasterPassword) {
 		return errors.New("the current master password is wrong")
+	} else if err != nil {
+		return err
 	}
-	wipe(check)
+	return v.rekey(next, v.body.clone())
+}
 
+// rekey saves nb, a copy of the open vault, with a new data key that the password
+// unwraps. When it fails, nothing has changed.
+func (v *Vault) rekey(password string, nb *body) error {
 	// Keep the old keys in case the write fails.
 	kdf, wrapped, dataKey, oldSecretKey := v.kdf, v.wrapped, v.dataKey, v.secretKey
 	undo := func() { v.kdf, v.wrapped, v.dataKey, v.secretKey = kdf, wrapped, dataKey, oldSecretKey }
-	if err := v.setKeys(next); err != nil {
+	if err := v.setKeys(password); err != nil {
 		return err
 	}
-	nb := v.body.clone()
 	for i := range nb.Items {
 		it := &nb.Items[i]
 		for field, s := range it.Secrets {
@@ -356,7 +369,7 @@ func (v *Vault) ChangePassword(old, next string) error {
 }
 
 func (b *body) clone() *body {
-	c := &body{Prefs: b.Prefs, Envs: slices.Clone(b.Envs), Tasks: slices.Clone(b.Tasks), Hosts: make(map[string]HostKey, len(b.Hosts)), Items: make([]Item, len(b.Items))}
+	c := &body{Prefs: b.Prefs, Envs: slices.Clone(b.Envs), Tasks: slices.Clone(b.Tasks), Recovery: b.Recovery, Cloud: b.Cloud, Hosts: make(map[string]HostKey, len(b.Hosts)), Items: make([]Item, len(b.Items))}
 	for k, h := range b.Hosts {
 		c.Hosts[k] = h
 	}
@@ -415,6 +428,11 @@ func (v *Vault) Item(id string) (Item, error) {
 // nil is removed, and one that is not in the map stays as it was.
 func (v *Vault) Save(in Item, secrets map[string][]byte) (Item, error) {
 	var out Item
+	if in.Expiry != nil {
+		if err := in.Expiry.check(); err != nil {
+			return Item{}, err
+		}
+	}
 	err := v.change(func(b *body) error {
 		if in.Env != "" && b.env(in.Env) < 0 {
 			return errNoEnv
@@ -424,6 +442,9 @@ func (v *Vault) Save(in Item, secrets map[string][]byte) (Item, error) {
 			return err
 		}
 		now := time.Now().UTC()
+		if in.Expiry != nil {
+			in.Expiry = &Expiry{At: in.Expiry.At.UTC(), Days: in.Expiry.Days, Seen: now}
+		}
 		idx := -1
 		if in.ID == "" {
 			in.ID = hex.EncodeToString(randomBytes(16))
@@ -439,6 +460,9 @@ func (v *Vault) Save(in Item, secrets map[string][]byte) (Item, error) {
 				return ErrNotFound
 			}
 			in.CreatedAt, in.LastUsedAt, in.Secrets = b.Items[idx].CreatedAt, b.Items[idx].LastUsedAt, b.Items[idx].Secrets
+			if in.Expiry.Same(b.Items[idx].Expiry) {
+				in.Expiry = b.Items[idx].Expiry // its reminders go on
+			}
 		}
 		in.UpdatedAt = now
 		for field, plain := range secrets {
@@ -575,7 +599,14 @@ func (v *Vault) write(b *body) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(file{Format: formatName, Version: formatVersion, KDF: v.kdf, Key: v.wrapped, Body: enc})
+	f := file{Format: formatName, Version: 1, KDF: v.kdf, Key: v.wrapped, Body: enc}
+	if b.Recovery != nil {
+		f.Version = 2 // an older OpsLocker would drop the recovery key, so it must not open this
+		if f.Recovery, err = wrapRecovery(b.Recovery, v.dataKey, v.kdf); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
