@@ -2,6 +2,24 @@
 
 This project uses [semantic versioning](https://semver.org).
 
+## 1.2.0
+
+- An optional recovery key that opens a profile if you forget its master password. You
+  can make one when you create a profile, or later in Settings
+- Backup to your own S3 bucket, and restore from it, through the AWS CLI. OpsLocker
+  never saves AWS keys. See [how to set it up](docs/s3-backup.md)
+- An optional date when a variable expires. You choose how many days before the first
+  reminder comes, and it repeats every day until then
+- Click a task to see all its details, with the whole note
+- The README explains how OpsLocker protects your secrets
+- Fixed on a Mac: after an update, reminders could still come for a task that was done.
+  Ones that 1.1.0 left when it closed can still come after this update, at most 12 for
+  each task
+
+After you use this version, don't open the vault with an older one again: it would drop
+the expiry dates and the S3 settings. A vault with a recovery key does not open in an
+older version at all.
+
 ## 1.1.0
 
 - Variables: a new type of item with only a name and a value, such as an API key
